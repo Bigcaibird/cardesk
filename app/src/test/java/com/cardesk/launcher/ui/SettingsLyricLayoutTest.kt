@@ -133,6 +133,53 @@ class SettingsLyricLayoutTest {
         assertEquals(LyricLayout.THREE, findField<ScenePage>(launcher, "scenePage")!!.lyricLayout)
     }
 
+    @Test
+    fun `首页大字歌词开关即时控制首页显示且歌词页两栏均衡分布`() {
+        val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        shadowOf(Looper.getMainLooper()).idle()
+        val launcher = findLauncher(activity.window.decorView)!!
+        call(launcher, "showSettings")
+        shadowOf(Looper.getMainLooper()).idle()
+        val overlay = findField<SettingsOverlay>(launcher, "settings")!!
+        overlay.showPageKey("lyric")
+        shadowOf(Looper.getMainLooper()).idle()
+
+        val prefs = Prefs(RuntimeEnvironment.getApplication())
+        val scene = findField<ScenePage>(launcher, "scenePage")!!
+        val preview = findPreview(overlay)!!
+
+        // 默认开启
+        assertEquals(true, prefs.sceneLyricEnabled)
+        assertEquals(true, scene.showCenterLyric)
+        assertEquals(1f, preview.alpha, 0.01f)
+
+        // 四张分组卡片齐全（左 2 + 右 2）
+        assertNotNull(findText(overlay, "首页中央歌词"))
+        assertNotNull(findText(overlay, "仪表歌词投射"))
+        assertNotNull(findText(overlay, "仪表歌词位置与布局"))
+        assertNotNull(findText(overlay, "仪表歌词字号与样式"))
+
+        // 点击「显示首页大字歌词」关闭 -> 首页立即隐藏，预览置淡
+        val toggleLabel = findText(overlay, "显示首页大字歌词")!!
+        var clickableRow: View? = toggleLabel
+        while (clickableRow != null && !clickableRow.isClickable) {
+            clickableRow = clickableRow.parent as? View
+        }
+        assertNotNull("开关行应可点击", clickableRow)
+        clickableRow!!.performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(false, prefs.sceneLyricEnabled)
+        assertEquals(false, scene.showCenterLyric)
+        assertEquals(0.35f, preview.alpha, 0.05f)
+
+        // 再次点击恢复开启 -> 首页恢复显示
+        clickableRow.performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(true, prefs.sceneLyricEnabled)
+        assertEquals(true, scene.showCenterLyric)
+        assertEquals(1f, preview.alpha, 0.01f)
+    }
+
     // ------------------------------------------------------------ 小工具
 
     private fun findLauncher(view: View): LauncherView? {
