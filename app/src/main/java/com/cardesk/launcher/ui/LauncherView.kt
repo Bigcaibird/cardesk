@@ -6268,12 +6268,17 @@ fun toggleCam360() {
      * - 首页卡片是**每帧画**的（`ScenePage.card()` 读 `Skin.surface`）→ 立刻变；
      * - 圆角是 `Shape.CARD` 这类**可变 token**，绘制时读 → 立刻变；
      * - 只有「构建时设了背景」的那几张卡（导航页合并卡）要单独刷一下。
+     * - 第三百二十三轮：Dock 栏 / 槽位条的玻璃背板（`Skin.NAV_BG`）也吃这档透明度了，
+     *   子 View 的显示列表不会被父 View 的 `invalidate()` 重录，得逐个点名重绘
+     *   （`DockBarView.invalidateAll()` 连全局 Dock 悬浮窗里那条一起刷）。
      */
     fun applyCardStyle() {
         com.cardesk.launcher.core.CardStyle.applyRadius(prefs.cardRadius)
         pal = resolvePalette()
         Skin.apply(pal)
         if (::navPage.isInitialized) navPage.applyCardStyle()
+        com.cardesk.launcher.ui.shell.DockBarView.invalidateAll()
+        com.cardesk.launcher.ui.shell.NavSlotBarView.invalidateAll()
         refresh()
         invalidate()
         Logx.i(

@@ -1002,6 +1002,13 @@ class NavSlotBarView(context: Context) : View(context) {
         private val live =
             java.util.concurrent.CopyOnWriteArrayList<java.lang.ref.WeakReference<NavSlotBarView>>()
 
+        /** 第三百二十三轮：卡片透明度也管槽位条背板（`Skin.NAV_BG`），滑杆一动就重绘。 */
+        fun invalidateAll() {
+            for (ref in live) {
+                ref.get()?.invalidate()
+            }
+        }
+
         /** 设置页改完圆角后同步刷新所有活着的槽位条实例。 */
         fun refreshAll(context: Context) {
             val radius = runCatching {

@@ -1935,6 +1935,19 @@ class DockBarView(context: Context) : View(context) {
             refreshOrderAll(context)
         }
 
+        /**
+         * 卡片风格（透明度）变了之后**只重绘、不动几何**。
+         *
+         * 第三百二十三轮：卡片透明度也管底栏背板（`Skin.NAV_BG` = `Palette.dock`），
+         * 所以滑杆一动，桌面这条 Dock 和全局 Dock 悬浮窗里那条都要立刻重画 ——
+         * 光靠宿主 `invalidate()` 刷不到子 View 的显示列表，必须逐个点。
+         */
+        fun invalidateAll() {
+            for (ref in live) {
+                ref.get()?.invalidate()
+            }
+        }
+
         /** 设置页改完圆角后调用：重新读偏好 + 重绘所有实例（同时刷新槽位条与全局 Dock 宿主圆角）。 */
         fun refreshAll(context: Context) {
             val radius = runCatching {
