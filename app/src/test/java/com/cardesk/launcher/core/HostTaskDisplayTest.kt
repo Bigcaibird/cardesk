@@ -157,4 +157,127 @@ class HostTaskDisplayTest {
         assertFalse(HostTaskDisplay.isOffScreenForBlackHeal(State.ON_OUR_DISPLAY))
         assertFalse(HostTaskDisplay.isOffScreenForBlackHeal(State.UNKNOWN))
     }
+
+    // ---------------------------------------------------------------- 第321轮：宽度证据
+
+    // 背景：车机/AOSP 9（API 28）的 `RunningTaskInfo` 没有 `displayId`，
+    // 所以上面「读不到 displayId 时判不准」在真机上就是**永远**判不准 ——
+    // 用户报的「dock 全屏打开 → 直接切导航页 → 画中画黑屏」正是这个洞：
+    // 承载面重建时判成 UNKNOWN ⇒ 既不搬回 task，也不重启，黑屏自愈也拿不到证据。
+    //
+    // 补的第二套证据是「任务显示配置的宽度」（与搬移守护共用同一套规则）：
+    // 实测主屏 1920dp、我们虚拟屏 1166dp，宽度不受状态栏/导航栏影响。
+
+    private val ourWidth = 1166
+    private val mainWidth = 1920
+
+    @Test
+    fun `宽度等于我们虚拟屏宽就是在（API 28 黑屏修复的关键一条）`() {
+        assertEquals(
+            "displayId 读不到，但任务配置宽 == 我们虚拟屏宽 ⇒ 明确在我们屏上",
+            State.ON_OUR_DISPLAY,
+            HostTaskDisplay.stateOf(
+                ourDisplayId = 30,
+                taskDisplayIds = listOf(null),
+                taskWidthsDp = listOf(ourWidth),
+                ourWidthDp = ourWidth,
+                mainWidthDp = mainWidth,
+            ),
+        )
+    }
+
+    @Test
+    fun `宽度等于主屏宽就是在别的屏上`() {
+        assertEquals(
+            "task 被全屏拉到主屏上 ⇒ 明确不在我们屏上，这才有「搬回来」的依据",
+            State.OFF_OUR_DISPLAY,
+            HostTaskDisplay.stateOf(
+                ourDisplayId = 30,
+                taskDisplayIds = listOf(null),
+                taskWidthsDp = listOf(mainWidth),
+                ourWidthDp = ourWidth,
+                mainWidthDp = mainWidth,
+            ),
+        )
+    }
+
+    @Test
+    fun `宽度两边都不像时仍然判不准`() {
+        assertEquals(
+            "应用自己强制了显示配置 ⇒ 不能当成「不在」去搬（宁可不动）",
+            State.UNKNOWN,
+            HostTaskDisplay.stateOf(
+                ourDisplayId = 30,
+                taskDisplayIds = listOf(null),
+                taskWidthsDp = listOf(1440),
+                ourWidthDp = ourWidth,
+                mainWidthDp = mainWidth,
+            ),
+        )
+    }
+
+    @Test
+    fun `读不到宽度时保持老行为判不准`() {
+        // 老调用方不传宽度证据（缺省空表）⇒ 行为必须与第224轮完全一致。
+        assertEquals(
+            State.UNKNOWN,
+            HostTaskDisplay.stateOf(ourDisplayId = 30, taskDisplayIds = listOf(null)),
+        )
+        assertEquals(
+            State.UNKNOWN,
+            HostTaskDisplay.stateOf(
+                ourDisplayId = 30,
+                taskDisplayIds = listOf(null),
+                taskWidthsDp = listOf(null),
+                ourWidthDp = ourWidth,
+                mainWidthDp = mainWidth,
+            ),
+        )
+    }
+
+    @Test
+    fun `displayId 是更精确的第一证据（API 29+ 行为不变）`() {
+        // displayId 明确说在 0（主屏），即使宽度看起来像我们屏，也以 displayId 为准。
+        assertEquals(
+            State.OFF_OUR_DISPLAY,
+            HostTaskDisplay.stateOf(
+                ourDisplayId = 30,
+                taskDisplayIds = listOf(0),
+                taskWidthsDp = listOf(ourWidth),
+                ourWidthDp = ourWidth,
+                mainWidthDp = mainWidth,
+            ),
+        )
+    }
+
+    @Test
+    fun `多个 task 里有一个宽度落在我们屏上就算在`() {
+        // 承载应用可能同时有多个 task（入口闪屏 + 主界面），
+        // 只要有一个在我们屏上，画面就还在，不能去搬/重启。
+        assertEquals(
+            State.ON_OUR_DISPLAY,
+            HostTaskDisplay.stateOf(
+                ourDisplayId = 30,
+                taskDisplayIds = listOf(null, null),
+                taskWidthsDp = listOf(mainWidth, ourWidth),
+                ourWidthDp = ourWidth,
+                mainWidthDp = mainWidth,
+            ),
+        )
+    }
+
+    @Test
+    fun `搬家途中宽度证据也不救`() {
+        assertEquals(
+            State.UNKNOWN,
+            HostTaskDisplay.stateOf(
+                ourDisplayId = 30,
+                taskDisplayIds = listOf(null),
+                migrating = true,
+                taskWidthsDp = listOf(mainWidth),
+                ourWidthDp = ourWidth,
+                mainWidthDp = mainWidth,
+            ),
+        )
+    }
 }
