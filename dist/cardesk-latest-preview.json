@@ -1,16 +1,16 @@
 {
   "schema": 1,
   "channel": "preview",
-  "version": "2.0.3-preview",
-  "versionCode": 4364,
-  "tag": "v2.0.3-preview",
-  "name": "CarDesk 4364 / 2.0.3-preview（开发版）",
-  "notes": "- 新增「快捷车控」自定义编辑：支持在设置 → 桌面卡片中自由增删与排序 1~4 项一键车控，覆盖全车 19 项真实车控（主副驾座椅加热/通风、最大风挡、空调电源/A/C/AUTO/内外循环/前后除霜/双区同步、360 全景、一键关窗/透气、自动启停、驾驶模式循环、音乐氛围灯、车载热点）\n- 优化日间模式桌面卡片文字与磨砂面对比度：加深次/弱级文字与强调色，修复续航油量条与音乐进度环白底不可见问题\n- 修复动态视频壁纸日夜双槽独立导入与自动切换，并新增日夜视频封面缩略图显示\n- 重新整理优化「壁纸设置」页面两栏分组卡片布局\n- 清理快捷应用与快捷车控卡片右上角编辑入口，统一收口至设置 → 桌面卡片",
-  "publishedAt": "2026-11-28T12:30:39Z",
+  "version": "2.0.4-preview",
+  "versionCode": 4365,
+  "tag": "v2.0.4-preview",
+  "name": "CarDesk 4365 / 2.0.4-preview（开发版）",
+  "notes": "第三百二十一轮预览（2.0.4）：\n\n1) 修复：通过 Dock 快捷应用把应用全屏打开后，直接切到导航页时画中画黑屏、且不再恢复的问题。\n   现在承载任务在别的屏上时会被自动搬回画中画所在的虚拟屏并补一次唤醒，不再需要重拉应用。\n2) 歌词设置页改为均衡双栏卡片布局，并新增「显示首页中央大字歌词」开关\n   （关闭后隐藏首页正中大字歌词，只保留音乐卡片与仪表歌词）。",
+  "publishedAt": "2026-11-28T14:17:17Z",
   "apk": {
-    "name": "CarDesk-platform-ecarx-cardesk-4364-preview.apk",
-    "url": "cardesk/preview/CarDesk-platform-ecarx-cardesk-4364-preview.apk",
-    "size": 2200216,
-    "sha256": "d879f7ced0add945ef26c7c29206b7e13702d928770c00c18a985cb4293c6755"
+    "name": "CarDesk-platform-ecarx-cardesk-4365-preview.apk",
+    "url": "cardesk/preview/CarDesk-platform-ecarx-cardesk-4365-preview.apk",
+    "size": 2202408,
+    "sha256": "c21a04df6913db8c8245d4c07715c4fdd67d905ace12ad03437edf65a48782b6"
   }
 }
