@@ -92,8 +92,10 @@ class CardStyleTest {
 
     @Test
     fun 越界输入被夹回() {
-        assertEquals(CardStyle.MIN_OPACITY, CardStyle.clampOpacity(0))
+        // 第三百二十二轮：下限从 20 放到 0 —— 0 是合法值，负数才夹回 0。
+        assertEquals(0, CardStyle.clampOpacity(0))
         assertEquals(CardStyle.MIN_OPACITY, CardStyle.clampOpacity(-10))
+        assertEquals(0, CardStyle.MIN_OPACITY)
         assertEquals(CardStyle.MAX_OPACITY, CardStyle.clampOpacity(180))
         assertEquals(CardStyle.MIN_RADIUS, CardStyle.clampRadius(-5))
         assertEquals(CardStyle.MAX_RADIUS, CardStyle.clampRadius(999))

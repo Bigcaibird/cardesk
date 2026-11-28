@@ -121,8 +121,8 @@ class CardStyleSettingsTest {
         var changed = 0
         overlay.onCardStyleChange = { changed++ }
         val bars = findAll(overlay, SeekBar::class.java)
-        // 第 0 个是透明度（20..100，步长 5）→ 60 对应 progress = (60-20)/5 = 8
-        userSeek(bars[0], 8)
+        // 第 0 个是透明度（第三百二十二轮起 0..100，步长 5）→ 60 对应 progress = 60/5 = 12
+        userSeek(bars[0], 12)
         shadowOf(Looper.getMainLooper()).idle()
         assertEquals("透明度要落盘", 60, prefs.cardOpacity)
         assertTrue("要通知桌面生效", changed > 0)
