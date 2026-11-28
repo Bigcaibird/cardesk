@@ -156,6 +156,36 @@ object HostTaskMigration {
      */
     fun isMigrating(pkg: String): Boolean = synchronized(inFlight) { inFlight.contains(pkg) }
 
+    // ---------------------------------------------------------------- 宽度证据（第321轮）
+
+    /**
+     * 第321轮：给 `ActivityEmbed.hostTaskInfo` 补的**第二套证据** —— 只看宽度。
+     *
+     * ## 为什么需要
+     *
+     * 搬移守护（[runOnce]）一直靠「任务显示配置的宽度」判 task 在哪块屏，
+     * 但这套判据没被「承载面重建 / 黑屏自愈」用上：
+     * 那两处只调 `ActivityEmbed.hostTaskInfo`，而它在 API 28 上因为
+     * `RunningTaskInfo` 没有 `displayId` 字段恒返回 UNKNOWN
+     * ⇒ 用户报的「dock 全屏打开 → 直接切导航页 → 画中画黑屏」既没人搬、也没人自愈。
+     *
+     * 现在把宽度证据接到四态判据里（规则仍是 [HostTaskMigrator.screenVerdict]，
+     * 与搬移守护**同一份**）。下面三个小函数只是把「宽多少」取出来。
+     */
+
+    /** 任务所在屏的显示配置宽（dp）；`null` = 读不到。 */
+    fun taskWidthDp(task: ActivityManager.RunningTaskInfo): Int? =
+        readConfigDp(task, "screenWidthDp")
+
+    /** 我们虚拟屏的宽（dp）；`null` = 读不到虚拟屏 / 度量失败。 */
+    fun ourDisplayWidthDp(view: View): Int? {
+        val ourId = ActivityEmbed.virtualDisplayIdOf(view) ?: return null
+        return metricsOf(displayById(view.context, ourId))?.widthDp
+    }
+
+    /** 主屏（承载面所在那块屏）的宽（dp）；`null` = 读不到。 */
+    fun mainDisplayWidthDp(view: View): Int? = metricsOf(view.display)?.widthDp
+
     /** 取消某个包正在进行的搬移（承载面被拆了 / 换应用了）。 */
     fun cancel(pkg: String) {
         synchronized(inFlight) {

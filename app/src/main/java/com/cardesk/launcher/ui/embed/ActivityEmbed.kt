@@ -767,6 +767,29 @@ object ActivityEmbed {
             }
             // —— 第224轮：task 还在我们屏上就不重新拉起 ——
             val state = ActivityEmbed.hostTaskState(view, pkg)
+            // —— 第321轮：明确了「task 在别的屏上」→ **搬回来**，不重拉 ——
+            //
+            // 这是用户报的那条路径：dock 快捷应用把地图**全屏**拉起（task 落在主屏）
+            // → 直接按 dock split 键切到导航页。这时 SurfaceView 销毁又重建，
+            // task 还在主屏上 ⇒ 以前这里判成 UNKNOWN（API 28 没有 displayId），
+            // 「按没黑处理」直接返回 → 画中画一直黑，而且没有任何自动恢复。
+            //
+            // 现在判据有宽度证据 → OFF_OUR_DISPLAY。动作选**搬 task**而不是
+            // `startActivity` 重拉：重拉会把用户正在用的应用踢回首页（第224轮
+            // 用户报的就是这个），而搬家只换屏、不重启进程，画面立刻回来。
+            // 搬不动的话还有黑屏自愈的 RELAUNCH 兜底（第321轮它也会拿到真判据了）。
+            if (state == HostTaskDisplay.State.OFF_OUR_DISPLAY) {
+                Logx.i(
+                    LogTags.NAV_UI,
+                    "承载面重建，承载任务在别的屏上，搬回虚拟屏（不重拉应用）",
+                    "pkg" to pkg,
+                    "times" to surfaceCreatedCount,
+                    "vid" to virtualDisplayIdOf(view),
+                )
+                HostTaskMigration.schedule(view, pkg)
+                onSurfaceRebuiltListener?.invoke()
+                return
+            }
             if (!HostTaskDisplay.shouldRelaunch(state)) {
                 Logx.i(
                     LogTags.NAV_UI,
@@ -1167,11 +1190,13 @@ object ActivityEmbed {
      * @property state 四态判据（[HostTaskDisplay]）
      * @property ourDisplayId 我们自己的 VirtualDisplay id；null = 取不到
      * @property taskDisplayIds 匹配到承载应用的 task 各自的 displayId（读不到某项时为 null）
+     * @property taskWidthsDp 同上各 task 的显示配置宽（dp，第321轮的宽度证据；读不到为 null）
      */
     data class HostTaskInfo(
         val state: HostTaskDisplay.State,
         val ourDisplayId: Int?,
         val taskDisplayIds: List<Int?>,
+        val taskWidthsDp: List<Int?> = emptyList(),
     )
 
     /**
@@ -1195,9 +1220,17 @@ object ActivityEmbed {
      * 之前这里直接 `displayIdOfTask()`（反射 `displayId`），而 AOSP 9 的
      * `RunningTaskInfo` **根本没有这个字段**（实测字段清单见 [displayIdOfTask]）——
      * 于是「task 在哪块屏」在车机与基准模拟器上恒为 null，四态永远 UNKNOWN。
-     * ⇒ 结论（第224轮实测）：**API 28 上这条判据恒为 UNKNOWN**。
-     * 对承载面重建而言这正是想要的安全侧（判不准就不重启）；
-     * 要不要补「比配置宽度」的第二套证据，留给拿到实车日志后的下一轮决定。
+     *
+     * ## 第321轮补：宽度作第二套证据（这一条补上后判据才真的可用）
+     *
+     * 第224轮把 API 28 上的判据留在安全侧（判不准就不动），代价是
+     * 「task 真的跑到主屏上」也没人管 —— 用户报的
+     * 「dock 全屏打开地图 → 直接切导航页 → 画中画黑屏」正是这个洞：
+     * 承载面重建时判成 UNKNOWN → 既不搬也不重拉，黑屏自愈也拿不到证据。
+     *
+     * 现在读 `RunningTaskInfo.configuration.screenWidthDp`，用宽度判：
+     * 任务宽 == 我们虚拟屏宽 → 在我们屏上；== 主屏宽 → 在别的屏上；
+     * 都不是 → 判不准。`displayId`（API 29+）仍然是更精确的第一证据。
      *
      * @param view 承载面（用来取我们自己的 VirtualDisplay id）
      * @param pkg 承载应用包名
@@ -1221,8 +1254,22 @@ object ActivityEmbed {
             it.baseActivity?.packageName == pkg || it.topActivity?.packageName == pkg
         }
         val displayIds = mine.map { displayIdOfTask(it) }
-        val state = HostTaskDisplay.stateOf(ourId, displayIds, migrating)
-        return HostTaskInfo(state, ourId, displayIds)
+        // —— 第321轮：displayId 读不到时补「任务显示配置的宽度」这第二套证据 ——
+        //
+        // 上面 displayIds 在本平台（车机 API28 / AOSP 9）**恒为 null**（没有 displayId 字段），
+        // 所以四态判据一直恒 UNKNOWN。补上宽度证据后，「task 真的在主屏上」就能被判成
+        // OFF_OUR_DISPLAY —— 承载面重建时才有机会把 task 搬回虚拟屏（而不是黑着不动）。
+        // 规则与搬移守护共用一份（`HostTaskMigrator.screenVerdict`）。
+        val taskWidths = mine.map { HostTaskMigration.taskWidthDp(it) }
+        val state = HostTaskDisplay.stateOf(
+            ourDisplayId = ourId,
+            taskDisplayIds = displayIds,
+            migrating = migrating,
+            taskWidthsDp = taskWidths,
+            ourWidthDp = HostTaskMigration.ourDisplayWidthDp(view),
+            mainWidthDp = HostTaskMigration.mainDisplayWidthDp(view),
+        )
+        return HostTaskInfo(state, ourId, displayIds, taskWidths)
     }
 
     /** 只要状态时的简写。 */

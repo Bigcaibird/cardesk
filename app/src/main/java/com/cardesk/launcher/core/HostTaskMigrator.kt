@@ -171,10 +171,38 @@ object HostTaskMigrator {
         if (d != null && ourDisplayId != null) return d == ourDisplayId
 
         // ② 只能用显示配置比（API 28）—— 只比**宽度**
-        val tw = task.screenWidthDp ?: return null
-        if (ourMetrics != null && tw == ourMetrics.widthDp) return true
-        if (mainMetrics != null && tw == mainMetrics.widthDp) return false
-        // 两边都不像 → 不知道 → 不搬
+        return screenVerdict(task.screenWidthDp, ourMetrics?.widthDp, mainMetrics?.widthDp)
+    }
+
+    /**
+     * 只看**宽度**判「这个 task 在不在我们的虚拟屏上」—— 纯逻辑，两处共用。
+     *
+     * ## 为什么抽出来
+     *
+     * 同一套宽度规则有两个使用方：
+     * 1. [isOnOurDisplay] —— 搬移守护（[TaskSnapshot] 那个入口，已有调用方）；
+     * 2. [HostTaskDisplay.stateOf] —— 承载面重建 / 黑屏自愈用的**四态判据**。
+     *
+     * 第224轮把四态判据留成了 UNKNOWN（因为 API 28 读不到 `displayId`），
+     * 第321轮补上「宽度作第二套证据」时，规则必须与搬移守护**完全一致** ——
+     * 否则会出现「守护说在、判据说不在」这种自相矛盾的日志。
+     * ⇒ 抽成这个纯函数，两边调同一个。
+     *
+     * ## 为什么只比宽度
+     *
+     * 见 [isOnOurDisplay] 的注释：高度有三个口径（1080 / 968 / 944）对不上，
+     * 宽度不受系统装饰影响。
+     *
+     * @param taskWidthDp 任务所在屏的**显示配置**宽（dp）；`null` = 读不到
+     * @param ourWidthDp 我们虚拟屏的宽（dp）；`null` = 读不到
+     * @param mainWidthDp 主屏的宽（dp）；`null` = 读不到
+     * @return `true` = 在我们屏上；`false` = 在别的屏上（主屏）；**`null` = 判不准**
+     */
+    fun screenVerdict(taskWidthDp: Int?, ourWidthDp: Int?, mainWidthDp: Int?): Boolean? {
+        val tw = taskWidthDp ?: return null
+        if (ourWidthDp != null && tw == ourWidthDp) return true
+        if (mainWidthDp != null && tw == mainWidthDp) return false
+        // 两边都不像（应用自己强制了显示配置）→ 不知道 → 不据此动手
         return null
     }
 

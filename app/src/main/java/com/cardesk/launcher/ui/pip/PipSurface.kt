@@ -739,8 +739,10 @@ class PipSurface(context: Context, private val pal: Palette) : FrameLayout(conte
         // 重建时再绑回去 —— 车机上这一步实测偶尔没生效 ⇒ **task 和内容都还在，
         // 但虚拟屏没有输出面** ⇒ 画中画是一块黑，只有「全屏一次再还原」能救。
         //
-        // 判据（task 在不在我们虚拟屏）在 API 28 上恒为 UNKNOWN（见 ActivityEmbed
-        // 的 displayIdOfTask 注释），所以只能从「输出面还在不在」这一侧修。
+        // 判据（task 在不在我们虚拟屏）在 API 28 上**曾经**恒为 UNKNOWN
+        //（`RunningTaskInfo` 没有 `displayId`）—— 第306轮只能修「输出面」这一侧；
+        // 第321轮补上「任务显示配置宽度」这第二套证据后判据真的可用了，
+        // 可见态复查（[surfaceRecheck]）会连 task 归属一起查（见 [ensureHostTaskOnOurDisplay]）。
         // 这里**不重启应用**，只把 SurfaceView 现在的 surface 重新绑给 VirtualDisplay。
         if (visible) {
             checkDisplaySurface("可见")
@@ -906,6 +908,57 @@ class PipSurface(context: Context, private val pal: Palette) : FrameLayout(conte
         if (!isShown || !contentVisible) return@Runnable
         runCatching { checkDisplaySurface("可见-延迟") }
             .onFailure { Logx.w(LogTags.NAV_UI, "画中画输出面体检异常", it, "role" to role) }
+        // —— 第321轮：再查一条「承载任务的 task 还在不在我们虚拟屏上」 ——
+        //
+        // `checkDisplaySurface` 只看**输出面**（VirtualDisplay 有没有绑 surface）；
+        // 用户报的那条路径（全屏打开 → 直接切导航页）输出面是**健康**的，
+        // 出问题的是「task 根本不在我们屏上」—— 这一侧只能靠 task 归属判据。
+        runCatching { ensureHostTaskOnOurDisplay("可见-延迟") }
+            .onFailure { Logx.w(LogTags.NAV_UI, "画中画承载任务归属复查异常", it, "role" to role) }
+    }
+
+    /**
+     * 第321轮：切回导航页后，**承载任务的 task 还在不在我们虚拟屏上**？不在就搬回来。
+     *
+     * ## 为什么需要这一条
+     *
+     * 用户报：「通过 dock 栏打开地图，默认全屏，然后切到导航页，画中画是黑屏」。
+     * 实测（AVD 5572）：dock 快捷应用把地图**全屏**拉起时，task 落在主屏；
+     * 直接按 dock split 键切导航页，`ActivityView` 的 surface 销毁又重建，
+     * 但 task 仍留在主屏的栈里 ⇒ 我们虚拟屏上一个 task 都没有 ⇒ 画中画纯黑。
+     *
+     * 承载面重建那条路（`ActivityEmbed.ReadyStarter`）已经会搬了；这里补的是
+     * **surface 没销毁**的情况（导航页只是切走又切回、桌面没走 onStop），
+     * 让「可见态复查」也具备同一个自愈能力。
+     *
+     * 动作是**搬 task**（[HostTaskMigration.schedule]），不是重启应用 ——
+     * 搬完再补一次 onResume 唤醒（承载任务搬移完成后画面才会出）。
+     *
+     * @param tag 日志来源（"可见-延迟" / "唤醒失败兜底"）
+     * @param wake 搬完是否再挂一次唤醒（唤醒失败兜底那条不再挂，避免来回打转）
+     */
+    private fun ensureHostTaskOnOurDisplay(tag: String, wake: Boolean = true) {
+        val v = content ?: return
+        val pkg = packageName
+        if (!ready || pkg.isBlank()) return
+        val info = ActivityEmbed.hostTaskInfo(v, pkg)
+        logOurDisplayId(info.ourDisplayId)
+        if (info.state != HostTaskDisplay.State.OFF_OUR_DISPLAY) return
+        Logx.w(
+            LogTags.NAV_UI,
+            "画中画承载任务在别的屏上，搬回虚拟屏（不重拉应用）",
+            "tag" to tag,
+            "pkg" to pkg,
+            "role" to role,
+            "vid" to info.ourDisplayId,
+            "widths" to info.taskWidthsDp.joinToString(","),
+        )
+        HostTaskMigration.schedule(v, pkg)
+        if (wake) {
+            // 搬完补一次 onResume：任务从后台屏切回来时 Activity 可能停在 pause 态。
+            needsResumeWake = true
+            if (HomeForeground.isOnScreen) scheduleResumeWake("承载任务搬回", RESUME_WAKE_REBUILD_DELAY_MS)
+        }
     }
 
     /** 宿主 Activity 离开屏幕（`onStop`）：虚拟屏即将变 OFF，下次回到导航页需补一次 onResume。 */
@@ -982,6 +1035,16 @@ class PipSurface(context: Context, private val pal: Palette) : FrameLayout(conte
             if (resumeWakeRetries < RESUME_WAKE_MAX_RETRIES) {
                 resumeWakeRetries++
                 handler.postDelayed(this, RESUME_WAKE_RETRY_MS)
+            } else {
+                // —— 第321轮：唤醒重试用完了还是不行 → 大概率 task 根本不在我们虚拟屏上 ——
+                //
+                // `resumeHostedTask` 只唤醒「已经在我们虚拟屏上的栈」；如果 task
+                // 被全屏拉到主屏去了，它会**静默失败**（找不到栈、也没有日志）——
+                // 这正是用户报的那条路径：全屏打开地图 → 切导航页 → 画中画纯黑且永不恢复。
+                //
+                // 承载面重建那条路已经会搬了；这里补的是「surface 没销毁」的情况。
+                // 只搬 task、不再挂唤醒（避免唤醒失败 ↔ 搬移 之间来回打转）。
+                ensureHostTaskOnOurDisplay("唤醒失败兜底", wake = false)
             }
         }
     }

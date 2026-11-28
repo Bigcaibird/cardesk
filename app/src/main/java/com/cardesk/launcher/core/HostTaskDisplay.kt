@@ -49,14 +49,36 @@ object HostTaskDisplay {
     /**
      * 由「我们的虚拟屏 id」+「承载应用各 task 的 displayId」推状态。
      *
+     * ## 第321轮：displayId 读不到时补「宽度」证据
+     *
+     * API 28（车机与基准模拟器都是）的 `RunningTaskInfo` **没有 `displayId`**，
+     * 只看前两个参数的话本判据恒为 [State.UNKNOWN]。第224轮刻意留在安全侧
+     * （判不准就不动），代价是「task 真的跑到主屏上」时也没人管 ——
+     * 用户报的「dock 全屏打开地图 → 直接切导航页 → 画中画黑屏」就是这么来的：
+     * 承载面重建 → UNKNOWN → 不搬也不重启；黑屏自愈也永远拿不到「不在我们屏上」的证据。
+     *
+     * 所以补第二套证据：**任务显示配置的宽度**。规则与搬移守护共用
+     * [HostTaskMigrator.screenVerdict]（task 宽 == 我们虚拟屏宽 → 在；
+     * == 主屏宽 → 不在；都不是 → 判不准）。
+     *
+     * 证据仍然分层：`displayId`（API 29+，精确）优先；读不到才看宽度；
+     * 两个都读不到才是 UNKNOWN。**安全侧没有变** —— 判不准照样不动。
+     *
      * @param ourDisplayId 我们自己的 VirtualDisplay id；`null` = 查不到（能力缺失）
      * @param taskDisplayIds 匹配到承载应用的 task 各自的 displayId（反射取不到时为 `null`）
      * @param migrating 是否正处于 `HostTaskMigration` 搬家窗口内（此时一切判断都不可信）
+     * @param taskWidthsDp 各 task 的显示配置宽（dp），与 [taskDisplayIds] **按下标对齐**；
+     *   缺省空表 = 只用 displayId 证据（老调用方的行为不变）
+     * @param ourWidthDp 我们虚拟屏的宽（dp）；`null` = 读不到
+     * @param mainWidthDp 主屏的宽（dp）；`null` = 读不到
      */
     fun stateOf(
         ourDisplayId: Int?,
         taskDisplayIds: List<Int?>,
         migrating: Boolean = false,
+        taskWidthsDp: List<Int?> = emptyList(),
+        ourWidthDp: Int? = null,
+        mainWidthDp: Int? = null,
     ): State {
         // 搬家途中 task 的 displayId 正在变，任何快照都可能是中间态。
         if (migrating) return State.UNKNOWN
@@ -66,13 +88,29 @@ object HostTaskDisplay {
         if (taskDisplayIds.isEmpty()) return State.NOT_FOUND
 
         var sawUnknown = false
-        for (displayId in taskDisplayIds) {
-            when {
-                displayId == null -> sawUnknown = true
-                displayId == ourDisplayId -> return State.ON_OUR_DISPLAY
+        for ((index, displayId) in taskDisplayIds.withIndex()) {
+            if (displayId != null) {
+                if (displayId == ourDisplayId) return State.ON_OUR_DISPLAY
+                continue
+            }
+            // —— 第321轮：displayId 读不到（API 28 没有这个字段）时的第二套证据 ——
+            //
+            // 车机 / AOSP 9 的 `RunningTaskInfo` **没有 displayId**，
+            // 于是上面那半段永远拿不到值 —— 四态判据在 API 28 上恒 UNKNOWN
+            //（这正是「全屏打开再切导航页 → 画中画黑着、自愈是死的」的根因）。
+            //
+            // 第二套证据：**任务显示配置的宽度**。task 在哪块屏上，它的
+            // `configuration.screenWidthDp` 就是那块屏的宽（实测主屏 1920、
+            // 我们虚拟屏 1166，宽度不受状态栏/导航栏影响；高度口径对不上，不能比）。
+            //
+            // 规则与搬移守护**同一份**（[HostTaskMigrator.screenVerdict]）。
+            when (HostTaskMigrator.screenVerdict(taskWidthsDp.getOrNull(index), ourWidthDp, mainWidthDp)) {
+                true -> return State.ON_OUR_DISPLAY
+                false -> Unit // 明确在别的屏上，继续看还有没有别的 task 在我们屏上
+                null -> sawUnknown = true
             }
         }
-        // 有匹配的 task，但一个 displayId 都读不到 ⇒ 判不准。
+        // 有匹配的 task，但证据一个都读不到 ⇒ 判不准（按「没黑」处理）。
         return if (sawUnknown) State.UNKNOWN else State.OFF_OUR_DISPLAY
     }
 
