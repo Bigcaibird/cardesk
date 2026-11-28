@@ -4569,253 +4569,271 @@ class SettingsOverlay(
      * - 「车辆信息」= [pageCarInfo]（胎压 / 车模 / 数据源）。
      */
     /**
-     * 歌词（第149轮：把「桌面歌词」和「仪表歌词」并成一页）。
+     * 歌词设置页（均衡等宽双栏卡片布局）：
+     * - 左栏：① 首页中央歌词（总开关 / 布局 / 实时预览 / 字号缩放） + ② 仪表歌词投射（总开关 / 目标屏 / 投射状态）；
+     * - 右栏：③ 仪表歌词位置与布局（水平/垂直位置、行数、样式、宽度） + ④ 仪表歌词字号与样式（字号、背景透明、描边、颜色）。
      *
-     * ## 为什么合并
-     *
-     * 两个页面都是**歌词**，用户心智里就是一件事：
-     * 「歌词长什么样、放在哪」。
-     *
-     * - 桌面歌词 = 桌面正中那坨大字 + Dock 导航栏里的歌词槽；
-     * - 仪表歌词 = 投到副屏（仪表 / 副驾屏）的那块面板。
-     *
-     * 两边都是「字号 / 位置 / 布局 / 颜色」这一套，拆成两页反而要来回对照。
-     *
-     * 合并后**左右两栏**（画板 `s09-lyrics.png`）：
-     * 左栏 = 首页中央歌词（布局 / 字号缩放 / 预览）+ 面板位置与样式；
-     * 右栏 = 投射 + 颜色、字号与背景。
-     * 旧版是上下一整列（桌面那半在上、仪表那半在下），画板根本不长这样。
+     * 左右两栏等宽（1:1 weight）且垂直内容量接近，消除原有「左轻右重」失衡感。
      */
     private fun pageLyric() {
-        twoColumns(LYRIC_COL_W, LYRIC_COL_GAP) { left, right ->
-            inColumn(left) { desktopLyricBody() }
-            inColumn(right) { clusterLyricBody() }
-        }
-    }
-
-    private fun desktopLyricBody() {
-        // 第154轮：原来这一节开头有四个滑杆 ——「收起·主歌词 / 收起·副歌词 /
-        // 展开·主歌词 / 展开·副歌词」，审计发现它们**写进偏好后没有任何代码读**：
-        // 导航栏歌词槽的实际绘制在 NavSlotBarView.drawLyric()，字号是写死的
-        // （当前行 12f * u、下一行 10f * u），跟偏好没有关系。
-        //
-        // 四个滑杆已删。落盘键 `desk_desk_compact_main_sp` 等在 Prefs.kt 里保留，
-        // 将来让歌词槽真的读偏好，可以直接接回去。
-        //
-        // 下面「首页中央歌词」是**另一套画面**（桌面正中那坨大字），
-        // 它的字号（第114轮起）接的是 `scene_lyric_scale_pct`，是活的，不受影响。
-        section("首页中央歌词")
-        // —— 布局选择（第117轮）——
-        //
-        // 摆在预览条**上面**：换布局时预览立刻跟着变，用户当场看到差别，
-        // 不用关掉设置面板再回桌面看。
-        //
-        // 存的是布局的**键**（three / ktv）而不是下标 —— 下标会随着以后加布局而错位。
-        val layoutOptions = com.cardesk.launcher.core.media.LyricLayout.values().toList()
-        var preview: com.cardesk.launcher.ui.widget.LyricScalePreviewView? = null
-        // 说明文案要跟着布局变 —— 但它在 chipRow **下面**，
-        // 所以这里先声明、chipRow 之后再建（Kotlin 不允许向前引用局部 val）。
-        lateinit var hintView: TextView
-        // 位置说明也要跟着布局变（三行是「整块居中」，KTV 两行是「错落定死」）——
-        // 同样留着 TextView，切布局时就地改。
-        lateinit var positionNoteView: TextView
-        chipRow(
-            "歌词布局",
-            layoutOptions.map { it.label },
-            layoutOptions.indexOfFirst { it.key == prefs.sceneLyricLayout }.coerceAtLeast(0),
-        ) { idx ->
-            val from = prefs.sceneLyricLayout
-            val to = layoutOptions[idx].key
-            prefs.sceneLyricLayout = to
-            logSettingDebug("scene_lyric_layout", "首页中央歌词布局", from, to)
-            preview?.let { p ->
-                p.layout = layoutOptions[idx]
-                p.lyricLines = lyricPreviewLines?.invoke(layoutOptions[idx])
-                    ?: com.cardesk.launcher.ui.widget.LyricScalePreviewView.defaultLines(layoutOptions[idx])
+        fun lyricCard(topGap: Int = 16, block: () -> Unit) {
+            val card = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                background = Ui.round(Skin.surfaceSoft, CARD_RADIUS, 1f, Skin.GLASS_STROKE)
+                setPadding(20, 16, 20, 16)
             }
-            hintView.text = layoutOptions[idx].hint
-            positionNoteView.text = layoutOptions[idx].positionHint
-            onSceneLyricChanged?.invoke()
+            hostCol.addView(card, LinearLayout.LayoutParams(-1, -2).also {
+                it.topMargin = topGap
+            })
+            inColumn(card) { block() }
         }
-        // 说明文案跟着布局变（KTV 两行的说明跟三行不是一句话）——
-        // 所以这里留着 TextView，切布局时就地改（见下面的 onPick）。
-        hintView = note(layoutOptions.firstOrNull { it.key == prefs.sceneLyricLayout }?.hint ?: "")
-        // 第115轮：滑杆上面加一条**实时预览**。
-        //
-        // 为什么必须有：设置面板把桌面正中那块歌词整个挡住了，
-        // 拖滑杆时用户在背后根本看不到变化 —— 只能关掉面板再回来看一次，
-        // 来回折腾好几轮才调得出来。
-        //
-        // 预览走的是**桌面同一份排版**（`LyricBlockLayout` + `LyricLayout`）+
-        // 同一套字号常量，所以「字多大 / 一句能显示几个字 / 块居不居中 / 哪种排法」
-        // 全都是真的。
-        val curLayout = com.cardesk.launcher.core.media.LyricLayout.fromKey(prefs.sceneLyricLayout)
-        preview = com.cardesk.launcher.ui.widget.LyricScalePreviewView(context).apply {
-            layout = curLayout
-            scale = prefs.sceneLyricScalePct / 100f
-            lyricLines = lyricPreviewLines?.invoke(curLayout)
-                ?: com.cardesk.launcher.ui.widget.LyricScalePreviewView.defaultLines(curLayout)
-        }
-        hostCol.addView(preview, LinearLayout.LayoutParams(-1, LYRIC_PREVIEW_H).also { it.topMargin = 10 })
-        sliderRow("字号缩放", prefs.sceneLyricScalePct, 70, 140, "%", step = 5) { v ->
-            val from = prefs.sceneLyricScalePct
-            prefs.sceneLyricScalePct = v
-            logSettingDebug("scene_lyric_scale_pct", "首页中央歌词字号", from, v)
-            preview?.scale = v / 100f
-            onSceneLyricChanged?.invoke()
-        }
-        positionNoteView = note(
-            layoutOptions.firstOrNull { it.key == prefs.sceneLyricLayout }?.positionHint ?: "",
-        )
-    }
 
-    /**
-     * 仪表歌词（case "clusterlyric"）。
-     *
-     * ## 这一页是什么
-     *
-     * 把歌词**投到副屏**（仪表 / 副驾屏）上显示 —— 与 [pageDesktopLyric]
-     * 的桌面歌词是**两套完全不同的画面**：
-     *
-     * | | 桌面歌词 | 仪表歌词 |
-     * |---|---|---|
-     * | 显示在哪 | 桌面自己的屏幕 | **另一块屏**（副屏） |
-     * | 数据来源 | 桌面卡片 | 同一个 `MusicController`（同源） |
-     * | 字号键 | `desk_desk_*_sp` | `desk_overlay_main_sp` / `desk_overlay_sub_sp` |
-     * | 颜色 | 跟随桌面主题 | **跟随日夜两套**（见 `ClusterLyricColors`） |
-     *
-     * 第一百三十三轮这些设置做在 `DesktopLayoutDialog` 里，藏在
-     * 那个叫「仪表歌词」的页面最底下的一个按钮里 —— 名字对不上、藏得深、
-     * 还和桌面歌词字号混在一处。第一百三十七轮起全部搬到这里，
-     * 和桌面歌词**彻底分开**。
-     */
-    private fun clusterLyricBody() {
-        // —— 总开关 ——
-        section("投射")
-        switchRow("仪表 Overlay 歌词", prefs.clusterOverlayEnabled) {
-            val from = prefs.clusterOverlayEnabled
-            prefs.clusterOverlayEnabled = it
-            logSetting("desk_cluster_overlay", "仪表 Overlay 歌词", from, it)
-            // 开关一变就**立刻**生效：开 → 起服务去加窗；关 → 拆窗停服务。
-            // 不靠「应用」按钮 —— 用户点了开关就该马上看到结果，
-            // 否则「勾上了但什么都没发生」是这一页最容易招投诉的地方。
-            ClusterLyricsService.apply(context)
-            refreshClusterStatus()
-            // 开了却一块副屏都没有 → 立刻说清楚，别让用户以为是自己选错了。
-            if (it && ClusterLyricsService.displays(context).isEmpty()) {
-                Toast.makeText(
-                    context,
-                    "这台车机没有向应用暴露副屏，歌词无处可投",
-                    Toast.LENGTH_LONG,
-                ).show()
+        fun lyricCardHeader(title: String, tagText: String? = null) {
+            val header = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            header.addView(
+                Ui.text(context, title, 18f, pal.text, bold = true),
+                LinearLayout.LayoutParams(-2, -2),
+            )
+            if (!tagText.isNullOrEmpty()) {
+                header.addView(
+                    Ui.text(context, tagText, 12f, pal.textDim).apply {
+                        setPadding(10, 2, 10, 2)
+                        background = Ui.round(Skin.surfaceStrong, com.cardesk.launcher.core.Shape.PILL)
+                    },
+                    LinearLayout.LayoutParams(-2, -2).also { it.leftMargin = 10 },
+                )
+            }
+            hostCol.addView(header, LinearLayout.LayoutParams(-1, -2).also {
+                it.bottomMargin = 8
+            })
+        }
+
+        fun lyricBtn(label: String, onClick: () -> Unit): TextView =
+            Ui.text(context, label, 15f, pal.text, bold = true).apply {
+                gravity = Gravity.CENTER
+                setPadding(14, 0, 14, 0)
+                tag = ACTION_BUTTON_MARK
+                background = Ui.round(Skin.surfaceStrong, BUTTON_RADIUS, 1f, Skin.GLASS_STROKE)
+                Motion.press(this)
+                setOnClickListener { onClick() }
+            }
+
+        fun lyricButtonRow(vararg buttons: TextView, topGap: Int = 10) {
+            if (buttons.isEmpty()) return
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            buttons.forEachIndexed { idx, btn ->
+                row.addView(btn, LinearLayout.LayoutParams(0, 48, 1f).also {
+                    it.bottomMargin = 6
+                    if (idx > 0) it.leftMargin = 10
+                })
+            }
+            hostCol.addView(row, LinearLayout.LayoutParams(-1, -2).also {
+                it.topMargin = topGap
+            })
+        }
+
+        val wrap = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.TOP
+        }
+        val left = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        val right = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        wrap.addView(left, LinearLayout.LayoutParams(0, -2, 1f))
+        wrap.addView(right, LinearLayout.LayoutParams(0, -2, 1f).also { it.leftMargin = LYRIC_COL_GAP })
+        body.addView(wrap, LinearLayout.LayoutParams(-1, -2))
+
+        // ------------------------------------------------------------ 左栏：首页中央歌词 + 仪表歌词投射
+        inColumn(left) {
+            // ① 首页中央歌词
+            lyricCard(topGap = 0) {
+                lyricCardHeader("首页中央歌词", "桌面大字")
+                val layoutOptions = com.cardesk.launcher.core.media.LyricLayout.values().toList()
+                var preview: com.cardesk.launcher.ui.widget.LyricScalePreviewView? = null
+                lateinit var hintView: TextView
+                lateinit var positionNoteView: TextView
+
+                switchRow("显示首页大字歌词", prefs.sceneLyricEnabled) { on ->
+                    val from = prefs.sceneLyricEnabled
+                    prefs.sceneLyricEnabled = on
+                    logSetting("scene_lyric_enabled", "显示首页大字歌词", from, on)
+                    preview?.alpha = if (on) 1f else 0.35f
+                    onSceneLyricChanged?.invoke()
+                }
+
+                chipRow(
+                    "歌词布局",
+                    layoutOptions.map { it.label },
+                    layoutOptions.indexOfFirst { it.key == prefs.sceneLyricLayout }.coerceAtLeast(0),
+                ) { idx ->
+                    val from = prefs.sceneLyricLayout
+                    val to = layoutOptions[idx].key
+                    prefs.sceneLyricLayout = to
+                    logSettingDebug("scene_lyric_layout", "首页中央歌词布局", from, to)
+                    preview?.let { p ->
+                        p.layout = layoutOptions[idx]
+                        p.lyricLines = lyricPreviewLines?.invoke(layoutOptions[idx])
+                            ?: com.cardesk.launcher.ui.widget.LyricScalePreviewView.defaultLines(layoutOptions[idx])
+                    }
+                    hintView.text = layoutOptions[idx].hint
+                    positionNoteView.text = layoutOptions[idx].positionHint
+                    onSceneLyricChanged?.invoke()
+                }
+                hintView = note(layoutOptions.firstOrNull { it.key == prefs.sceneLyricLayout }?.hint ?: "")
+
+                val curLayout = com.cardesk.launcher.core.media.LyricLayout.fromKey(prefs.sceneLyricLayout)
+                preview = com.cardesk.launcher.ui.widget.LyricScalePreviewView(context).apply {
+                    layout = curLayout
+                    scale = prefs.sceneLyricScalePct / 100f
+                    alpha = if (prefs.sceneLyricEnabled) 1f else 0.35f
+                    lyricLines = lyricPreviewLines?.invoke(curLayout)
+                        ?: com.cardesk.launcher.ui.widget.LyricScalePreviewView.defaultLines(curLayout)
+                }
+                hostCol.addView(preview, LinearLayout.LayoutParams(-1, LYRIC_PREVIEW_H).also { it.topMargin = 10 })
+
+                sliderRow("字号缩放", prefs.sceneLyricScalePct, 70, 140, "%", step = 5) { v ->
+                    val from = prefs.sceneLyricScalePct
+                    prefs.sceneLyricScalePct = v
+                    logSettingDebug("scene_lyric_scale_pct", "首页中央歌词字号", from, v)
+                    preview?.scale = v / 100f
+                    onSceneLyricChanged?.invoke()
+                }
+                positionNoteView = note(
+                    layoutOptions.firstOrNull { it.key == prefs.sceneLyricLayout }?.positionHint ?: "",
+                )
+            }
+
+            // ② 仪表歌词投射（开关 + 目标屏 + 实时状态）
+            lyricCard(topGap = 16) {
+                lyricCardHeader("仪表歌词投射", "副屏 Overlay")
+                switchRow("仪表 Overlay 歌词", prefs.clusterOverlayEnabled) {
+                    val from = prefs.clusterOverlayEnabled
+                    prefs.clusterOverlayEnabled = it
+                    logSetting("desk_cluster_overlay", "仪表 Overlay 歌词", from, it)
+                    ClusterLyricsService.apply(context)
+                    refreshClusterStatus()
+                    if (it && ClusterLyricsService.displays(context).isEmpty()) {
+                        Toast.makeText(
+                            context,
+                            "这台车机没有向应用暴露副屏，歌词无处可投",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                }
+                note("投射到哪块屏：")
+                val list = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+                hostCol.addView(list, LinearLayout.LayoutParams(-1, -2).also { it.topMargin = 8 })
+                clusterDisplayList = list
+                rebuildClusterDisplayList()
+
+                note("当前投射状态：")
+                val statusText = Ui.text(context, "", 20f, pal.textDim)
+                hostCol.addView(statusText, LinearLayout.LayoutParams(-1, -2).also { it.topMargin = 6 })
+                clusterStatusText = statusText
+
+                lyricButtonRow(
+                    lyricBtn("刷新屏幕列表") {
+                        rebuildClusterDisplayList()
+                        refreshClusterStatus()
+                    },
+                    lyricBtn("刷新状态") { refreshClusterStatus() },
+                    topGap = 12,
+                )
             }
         }
 
-        // —— 投射目标 ——
-        // 第149轮：原来这里是一个独立分区「投射目标」，和上面的「投射」、
-        // 下面的「投射状态」是**同一件事**的三个面（开不开 / 投到哪 / 现在什么状态）。
-        // 合并后只剩一个分区「投射」，三段用小标题（note）区分。
-        note("投射到哪块屏：")
-        val list = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        hostCol.addView(list, LinearLayout.LayoutParams(-1, -2).also { it.topMargin = 10 })
-        clusterDisplayList = list
-        rebuildClusterDisplayList()
-        actionButton("刷新屏幕列表", full = true) {
-            rebuildClusterDisplayList()
-            refreshClusterStatus()
+        // ------------------------------------------------------------ 右栏：仪表歌词位置布局 + 字号颜色样式
+        inColumn(right) {
+            // ③ 仪表歌词位置与布局
+            lyricCard(topGap = 0) {
+                lyricCardHeader("仪表歌词位置与布局", "坐标与形态")
+                sliderRow("水平位置", prefs.overlayXPct, 0, 100, "%") {
+                    val from = prefs.overlayXPct
+                    prefs.overlayXPct = it
+                    logSettingDebug("desk_overlay_x", "水平位置", from, it)
+                    liveClusterRefresh()
+                }
+                sliderRow("垂直位置", prefs.overlayYPct, 0, 100, "%") {
+                    val from = prefs.overlayYPct
+                    prefs.overlayYPct = it
+                    logSettingDebug("desk_overlay_y", "垂直位置", from, it)
+                    liveClusterRefresh()
+                }
+                sliderRow("显示行数", prefs.clusterRows, 1, 3, " 行") {
+                    val from = prefs.clusterRows
+                    prefs.clusterRows = it
+                    logSettingDebug("desk_cluster_rows", "显示行数", from, it)
+                    liveClusterRefresh()
+                }
+                chipRow(
+                    "面板样式",
+                    com.cardesk.launcher.cluster.ClusterLyricStyles.OPTIONS.map { it.first },
+                    com.cardesk.launcher.cluster.ClusterLyricStyles.indexOf(prefs.clusterStyle),
+                ) { index ->
+                    val from = prefs.clusterStyle
+                    val to = com.cardesk.launcher.cluster.ClusterLyricStyles.OPTIONS[index].second
+                    prefs.clusterStyle = to
+                    logSetting("desk_cluster_style", "面板样式", from, to)
+                    liveClusterRefresh()
+                }
+                sliderRow("模块宽度", prefs.overlayWidthPct, 10, 100, "%") {
+                    val from = prefs.overlayWidthPct
+                    prefs.overlayWidthPct = it
+                    logSettingDebug("desk_overlay_w", "模块宽度", from, it)
+                    liveClusterRefresh()
+                }
+            }
+
+            // ④ 仪表歌词字号与样式
+            lyricCard(topGap = 16) {
+                lyricCardHeader("仪表歌词字号与样式", "外观与配色")
+                sliderRow("主歌词字号", prefs.overlayMainSp, 12, 72, " px") {
+                    val from = prefs.overlayMainSp
+                    prefs.overlayMainSp = it
+                    logSettingDebug("desk_overlay_main_sp", "主歌词字号", from, it)
+                    liveClusterRefresh()
+                }
+                sliderRow("副歌词字号", prefs.overlaySubSp, 8, 48, " px") {
+                    val from = prefs.overlaySubSp
+                    prefs.overlaySubSp = it
+                    logSettingDebug("desk_overlay_sub_sp", "副歌词字号", from, it)
+                    liveClusterRefresh()
+                }
+                sliderRow("仪表背景透明度", prefs.overlayBgAlpha, 0, 100, "%") {
+                    val from = prefs.overlayBgAlpha
+                    prefs.overlayBgAlpha = it
+                    logSettingDebug("desk_overlay_bg_alpha", "仪表背景透明度", from, it)
+                    liveClusterRefresh()
+                }
+                switchRow("文字描边", prefs.clusterHalo) { next ->
+                    val from = prefs.clusterHalo
+                    prefs.clusterHalo = next
+                    logSetting("desk_cluster_halo", "文字描边", from, next)
+                    liveClusterRefresh()
+                }
+                pickerRow("主歌词颜色", clusterLyricColorLabel(0)) { onShowClusterLyricColor?.invoke(0) }
+                pickerRow("副歌词颜色", clusterLyricColorLabel(1)) { onShowClusterLyricColor?.invoke(1) }
+                lyricButtonRow(
+                    lyricBtn("恢复跟随日夜") {
+                        val fromMain = prefs.clusterLyricMainColor
+                        val fromSub = prefs.clusterLyricSubColor
+                        prefs.clusterLyricMainColor = 0
+                        prefs.clusterLyricSubColor = 0
+                        logSetting("desk_cluster_lyric_main_color", "主歌词颜色", fromMain, 0)
+                        logSetting("desk_cluster_lyric_sub_color", "副歌词颜色", fromSub, 0)
+                        liveClusterRefresh()
+                        select("lyric")
+                    },
+                    topGap = 12,
+                )
+            }
         }
 
-        // —— 投射状态 ——
-        note("当前投射状态：")
-        val statusText = Ui.text(context, "", 22f, pal.textDim)
-        hostCol.addView(statusText, LinearLayout.LayoutParams(-1, -2).also { it.topMargin = 10 })
-        clusterStatusText = statusText
-        actionButton("刷新状态", full = true) { refreshClusterStatus() }
-
-        // —— 面板位置、样式与颜色 ——
-        // 第149轮：原来「面板位置与样式」和「歌词颜色」是两个分区，
-        // 但它们改的是**同一块面板** —— 位置 / 行数 / 样式 / 颜色，
-        // 调的时候是连着调的，拆成两段只会让人来回滚。
-        section("面板位置、样式与颜色")
-        sliderRow("水平位置", prefs.overlayXPct, 0, 100, "%") {
-            val from = prefs.overlayXPct
-            prefs.overlayXPct = it
-            logSettingDebug("desk_overlay_x", "水平位置", from, it)
-            liveClusterRefresh()
-        }
-        sliderRow("垂直位置", prefs.overlayYPct, 0, 100, "%") {
-            val from = prefs.overlayYPct
-            prefs.overlayYPct = it
-            logSettingDebug("desk_overlay_y", "垂直位置", from, it)
-            liveClusterRefresh()
-        }
-        sliderRow("显示行数", prefs.clusterRows, 1, 3, " 行") {
-            val from = prefs.clusterRows
-            prefs.clusterRows = it
-            logSettingDebug("desk_cluster_rows", "显示行数", from, it)
-            liveClusterRefresh()
-        }
-        chipRow(
-            "面板样式",
-            com.cardesk.launcher.cluster.ClusterLyricStyles.OPTIONS.map { it.first },
-            com.cardesk.launcher.cluster.ClusterLyricStyles.indexOf(prefs.clusterStyle),
-        ) { index ->
-            // 第一百四十三轮：这里原来直接存了 chip 的**中文标签**，
-            // 而服务只认英文键（pill/plain/glow）⇒ 点哪个都落到「胶囊」。
-            // 现在统一走 [ClusterLyricStyles] 的标签 ↔ 键映射。
-            val from = prefs.clusterStyle
-            val to = com.cardesk.launcher.cluster.ClusterLyricStyles.OPTIONS[index].second
-            prefs.clusterStyle = to
-            logSetting("desk_cluster_style", "面板样式", from, to)
-            liveClusterRefresh()
-        }
-        sliderRow("模块宽度", prefs.overlayWidthPct, 10, 100, "%") {
-            val from = prefs.overlayWidthPct
-            prefs.overlayWidthPct = it
-            logSettingDebug("desk_overlay_w", "模块宽度", from, it)
-            liveClusterRefresh()
-        }
-        sliderRow("仪表背景透明度", prefs.overlayBgAlpha, 0, 100, "%") {
-            val from = prefs.overlayBgAlpha
-            prefs.overlayBgAlpha = it
-            logSettingDebug("desk_overlay_bg_alpha", "仪表背景透明度", from, it)
-            liveClusterRefresh()
-        }
-        // —— 对比描边（第一百四十二轮）——
-        switchRow("文字描边", prefs.clusterHalo) { next ->
-            val from = prefs.clusterHalo
-            prefs.clusterHalo = next
-            logSetting("desk_cluster_halo", "文字描边", from, next)
-            liveClusterRefresh()
-        }
-        sliderRow("主歌词字号", prefs.overlayMainSp, 12, 72, " px") {
-            val from = prefs.overlayMainSp
-            prefs.overlayMainSp = it
-            logSettingDebug("desk_overlay_main_sp", "主歌词字号", from, it)
-            liveClusterRefresh()
-        }
-        sliderRow("副歌词字号", prefs.overlaySubSp, 8, 48, " px") {
-            val from = prefs.overlaySubSp
-            prefs.overlaySubSp = it
-            logSettingDebug("desk_overlay_sub_sp", "副歌词字号", from, it)
-            liveClusterRefresh()
-        }
-
-        // —— 歌词颜色（第一百三十七轮：默认跟随日夜）——
-        pickerRow("主歌词颜色", clusterLyricColorLabel(0)) { onShowClusterLyricColor?.invoke(0) }
-        pickerRow("副歌词颜色", clusterLyricColorLabel(1)) { onShowClusterLyricColor?.invoke(1) }
-        actionButton("恢复跟随日夜", full = true) {
-            val fromMain = prefs.clusterLyricMainColor
-            val fromSub = prefs.clusterLyricSubColor
-            prefs.clusterLyricMainColor = 0
-            prefs.clusterLyricSubColor = 0
-            logSetting("desk_cluster_lyric_main_color", "主歌词颜色", fromMain, 0)
-            logSetting("desk_cluster_lyric_sub_color", "副歌词颜色", fromSub, 0)
-            liveClusterRefresh()
-            // 两行的标签要跟着变（从「#xxxxxx」变回「跟随日夜 · #xxxxxx」）——
-            // 重建整页最省事，也不容易漏掉某一行。
-            select("clusterlyric")
-        }
         // 首次进入歌词页时立刻显示当前投射状态，不再空白等待点「刷新状态」。
         refreshClusterStatus()
     }

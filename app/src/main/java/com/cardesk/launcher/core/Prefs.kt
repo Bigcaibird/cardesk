@@ -891,6 +891,15 @@ class Prefs(context: Context) {
     // ------------------------------------------------------------------ 桌面布局字号
 
     /**
+     * 首页中央大字歌词开关（`scene_lyric_enabled`，默认 true）。
+     *
+     * 关闭后隐藏首页正中大字歌词，仅保留音乐卡片与（如开启）仪表歌词。
+     */
+    var sceneLyricEnabled: Boolean
+        get() = flag("scene_lyric_enabled", true)
+        set(value) = setFlag("scene_lyric_enabled", value)
+
+    /**
      * 首页中央大字歌词的**整体缩放**（`scene_lyric_scale_pct`，默认 100，范围 70..140）。
      *
      * 第 114 轮：五行大字歌词的字号做成了可调。

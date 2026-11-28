@@ -1608,6 +1608,7 @@ class LauncherView(context: Context) : FrameLayout(context) {
             // 在这里就设好（而不是等 refresh 的第一轮），免得开机头一秒
             // 还画着默认的三行、过一会儿才跳成用户选的那一种。
             lyricLayout = com.cardesk.launcher.core.media.LyricLayout.fromKey(prefs.sceneLyricLayout)
+            showCenterLyric = prefs.sceneLyricEnabled && !slotBarShowsLyric()
             onOpenVehicle = { toast("车辆详情（模拟）") }
             onOpenNav = { showPage(PAGE_NAV) }
             onOpenPhone = { toast("蓝牙电话（模拟）") }
@@ -4533,6 +4534,7 @@ fun toggleCam360() {
         // 第114轮：拖「首页中央歌词字号」滑杆时，桌面立刻跟着变。
         // 第117轮：改「歌词布局」时也一样立刻生效。
         overlay.onSceneLyricChanged = {
+            scenePage.showCenterLyric = prefs.sceneLyricEnabled && !slotBarShowsLyric()
             scenePage.lyricScale = prefs.sceneLyricScalePct / 100f
             scenePage.lyricLayout = com.cardesk.launcher.core.media.LyricLayout.fromKey(prefs.sceneLyricLayout)
             scenePage.invalidate()
@@ -6679,9 +6681,8 @@ fun toggleCam360() {
         scenePage.lyricScale = prefs.sceneLyricScalePct / 100f
         // 第117轮：布局同理（设置页「歌词布局」→ `prefs.sceneLyricLayout` → 场景页）。
         scenePage.lyricLayout = com.cardesk.launcher.core.media.LyricLayout.fromKey(prefs.sceneLyricLayout)
-        // 首页中央大字歌词 vs 导航栏歌词槽：**同一首歌只显示一处**。
-        // 槽位条形态且槽位里确实配了歌词槽 → 歌词归导航栏，中央大字让位。
-        scenePage.showCenterLyric = !slotBarShowsLyric()
+        // 首页中央大字歌词：受「显示首页大字歌词」开关控制，且导航栏歌词槽开启时自动让位（同一首歌只显示一处）。
+        scenePage.showCenterLyric = prefs.sceneLyricEnabled && !slotBarShowsLyric()
         navPage.sourceLabel = sourceLabel
         navPage.musicState = if (playing) "播放中" else "已暂停"
         // 无会话时歌名显示「暂无播放」，歌手保持空串（renderNoPlaybackUi:1999）
