@@ -117,4 +117,31 @@ class CardStyleTest {
         assertEquals(0x80102030.toInt(), CardStyle.scaleAlpha(0xFF102030.toInt(), 0.5f))
         assertEquals(0x00102030, CardStyle.scaleAlpha(0xFF102030.toInt(), 0f))
     }
+
+    /** 第三百二十三轮：底栏（Dock / 槽位条背板 = `Skin.NAV_BG` ← `Palette.dock`）也吃这档透明度。 */
+    @Test
+    fun 底栏也随透明度缩放() {
+        fun alphaOf(c: Int) = (c ushr 24) and 0xFF
+
+        // 100%：底栏一个像素都不动（还是主题自带的那档 alpha）
+        val full = CardStyle.apply(Palettes.night, 0, 100, 24)
+        assertEquals(Palettes.night.dock, full.dock)
+
+        // 50%：alpha 减半，RGB 不动
+        val half = CardStyle.apply(Palettes.night, 0, 50, 24)
+        assertEquals((alphaOf(Palettes.night.dock) + 1) / 2, alphaOf(half.dock))
+        assertEquals(Palettes.night.dock and 0x00FFFFFF, half.dock and 0x00FFFFFF)
+
+        // 0%：底栏完全透明，只剩绘制层的 1px 描边（描边不归这个滑杆管）
+        val zero = CardStyle.apply(Palettes.night, 0, 0, 24)
+        assertEquals(0, alphaOf(zero.dock))
+        assertEquals(Palettes.night.dock and 0x00FFFFFF, zero.dock and 0x00FFFFFF)
+
+        // 自选卡片色只染卡面，**不染底栏**（底栏色相仍跟主题）
+        val custom = CardStyle.apply(Palettes.night, 0xFF3A6EA5.toInt(), 50, 24)
+        assertEquals(Palettes.night.dock and 0x00FFFFFF, custom.dock and 0x00FFFFFF)
+        // 日间同理
+        val dayZero = CardStyle.apply(Palettes.day, 0, 0, 24)
+        assertEquals(0, alphaOf(dayZero.dock))
+    }
 }

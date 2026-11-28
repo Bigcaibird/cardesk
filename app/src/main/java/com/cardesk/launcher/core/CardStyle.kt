@@ -14,7 +14,14 @@ package com.cardesk.launcher.core
  * 「卡片」= 桌面上的**卡片面**（`Palette.surface`）以及卡内的两层面
  * （`surfaceStrong` 选中槽 / `surfaceSoft` 内嵌块）。
  *
- * - **透明度**（[clampOpacity]）：按比例缩放这三层面的 alpha ——
+ * ## 第三百二十三轮：底栏（Dock）也归这个滑杆管
+ *
+ * 之前只有「卡面 + 卡内两层」吃透明度，Dock 栏（`Palette.dock` → `Skin.NAV_BG`，
+ * 也就是底部那整条一体化控制栏和槽位条的玻璃背板）卡在主题自带的那档 alpha 上，
+ * 拖滑杆只看到里面的媒体卡 / 温度胶囊变透明、整条底栏还是实的 —— 观感割裂。
+ * 现在 `dock` 也按同一档比例缩放：0% 时底栏只剩 1px 描边 + 玻璃模糊底。
+ *
+ * - **透明度**（[clampOpacity]）：按比例缩放这三层面**和底栏**的 alpha ——
  *   卡面半透明时，内嵌块也一起半透明（不然会像「白卡片里贴了不透明贴纸」）。
  * - **颜色**（用户自选，0 = 跟随主题）：换成自选色后，
  *   两层内嵌面按「浮屿」的明度差规则从卡面色**派生**：
@@ -95,6 +102,9 @@ object CardStyle {
             surface = scaleAlpha(face, scale),
             surfaceStrong = scaleAlpha(strong, scale),
             surfaceSoft = scaleAlpha(soft, scale),
+            // 第三百二十三轮：底栏（Dock / 槽位条背板，`Skin.NAV_BG`）跟同一档透明度走。
+            // 色相仍然跟随主题（自选卡片色只染卡面，不染底栏），只缩放 alpha。
+            dock = scaleAlpha(base.dock, scale),
         )
     }
 
