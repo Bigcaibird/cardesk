@@ -558,7 +558,9 @@ class DockBarView(context: Context) : View(context) {
         withPress(canvas, "home", tile.centerX(), cy) {
             Glass.card(
                 canvas, tile, HOME_RADIUS,
-                if (active) Skin.ACCENT_SOFT else Skin.surfaceStrong,
+                // 第三百二十四轮：高亮底用「强调色叠在玻璃面上」的实心底
+                // （直接用 ACCENT_SOFT 会被深色壁纸糊成黑块，与画板不符）。
+                if (active) Skin.ACCENT_SOFT_TILE else Skin.surfaceStrong,
                 shadow = false, sheen = true, stroke = Skin.GLASS_STROKE,
                 offsetY = dockGlassOffsetY(),
             )
@@ -582,7 +584,7 @@ class DockBarView(context: Context) : View(context) {
             if (active) {
                 val tile = RectF(cx - NAV_TILE / 2f, cy - NAV_TILE / 2f, cx + NAV_TILE / 2f, cy + NAV_TILE / 2f)
                 Glass.card(
-                    canvas, tile, HOME_RADIUS, Skin.ACCENT_SOFT,
+                    canvas, tile, HOME_RADIUS, Skin.ACCENT_SOFT_TILE,
                     shadow = false, sheen = true, stroke = Skin.GLASS_STROKE,
                     offsetY = dockGlassOffsetY(),
                 )

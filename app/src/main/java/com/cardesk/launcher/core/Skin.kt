@@ -43,6 +43,10 @@ object Skin {
         WINDOW_OPEN = pal.windowOpen
         CAR_STATE_WARN = pal.carStateWarn
         NAV_BG = pal.dock
+        // 第三百二十四轮：强调色底（首页键激活态 / 应用键抽屉打开）不再直接压在
+        // 模糊壁纸上（深色壁纸下会变成「黑块」），先叠一层玻璃面再上强调色，
+        // 观感就是画板上的那块实心薄荷底。
+        ACCENT_SOFT_TILE = compositeOver(pal.accentSoft, pal.surfaceStrong)
         NAV_STROKE = pal.stroke
         GLASS_FILL = pal.surfaceSoft
         GLASS_STRONG_FILL = pal.surface
@@ -241,6 +245,16 @@ object Skin {
     var ACCENT = 0xFF33C6B4.toInt()
     var ACCENT_LIGHT = 0xFF5AD8C8.toInt()
     var ACCENT_SOFT = 0x2933C6B4
+
+    /**
+     * 强调色**块状底**（首页键高亮 / 应用键激活）。
+     *
+     * 第三百二十四轮：= [ACCENT_SOFT] 叠在 [surfaceStrong] 上（src-over），
+     * 由 [apply] 在换主题/换卡片透明度时重算。直接拿 [ACCENT_SOFT] 当填充色
+     * 画在玻璃卡上，底色就是模糊壁纸 —— 深色壁纸下这块高亮会变成黑块，
+     * 与画板里的「薄荷色实心底」不一致。
+     */
+    var ACCENT_SOFT_TILE = 0xD51A4447.toInt()
     /** 强调色底上的文字色。 */
     var ACCENT_INK = 0xFF0B1413.toInt()
     var OK = 0xFF4CC38A.toInt()
@@ -334,4 +348,25 @@ object Skin {
             shape = GradientDrawable.OVAL
             setColor(color)
         }
+
+    /**
+     * ARGB `top` 以自身 alpha 叠在 `bottom` 上的结果（标准 src-over，纯 Kotlin）。
+     *
+     * 两个颜色都可能是半透明的（日间玻璃面 `0xDBFFFFFF`、强调色底 `0x1F00857E`），
+     * 所以要按 alpha 加权，而不是简单 lerp（[com.cardesk.launcher.core.CardStyle.mix]）。
+     */
+    private fun compositeOver(top: Int, bottom: Int): Int {
+        val ta = ((top ushr 24) and 0xFF) / 255f
+        val ba = ((bottom ushr 24) and 0xFF) / 255f
+        val oa = ta + ba * (1f - ta)
+        if (oa <= 0.0001f) return 0
+        fun ch(shift: Int): Int {
+            val t = ((top ushr shift) and 0xFF) / 255f
+            val b = ((bottom ushr shift) and 0xFF) / 255f
+            val v = (t * ta + b * ba * (1f - ta)) / oa
+            return (v * 255f + 0.5f).toInt().coerceIn(0, 255)
+        }
+        val a = (oa * 255f + 0.5f).toInt().coerceIn(0, 255)
+        return (a shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
+    }
 }
