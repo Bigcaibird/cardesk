@@ -556,9 +556,7 @@ class GlobalDockService : Service() {
     private fun applyGeometry() {
         val lp = params ?: return
         val (w, h) = realSize()
-        val barHeight = (w * DESIGN_BAR_HEIGHT.toFloat() / DESIGN_WIDTH.toFloat())
-            .roundToInt()
-            .coerceAtLeast(1)
+        val barHeight = DockGeometry.barHeightPx(w)
         lp.width = w
         lp.height = barHeight
         lp.x = 0
@@ -577,6 +575,39 @@ class GlobalDockService : Service() {
         if (view.parent != null) {
             runCatching { windowManager.updateViewLayout(view, lp) }
                 .onFailure { Logx.w(LogTags.DOCK, "全局 Dock 尺寸更新失败", it) }
+        }
+    }
+
+    /**
+     * 第三百二十五轮：显示前把窗口几何拉回**正常态**（整条 112px、贴屏幕底）。
+     *
+     * ## 为什么不能只看 `collapsed`
+     *
+     * 收起态是「窗口几何」而不是「显示状态」：窗口被隐藏时几何仍然停在 24px，
+     * 所以 `collapsed` 必须留真到几何真正还原为止。旧逻辑在 [applyDockVisible]
+     * 里无条件 `collapsed = false`，于是下面这一帧就把状态搞丢了：
+     *
+     * ```
+     * 沉浸 App 前台 → 收起成 24px 窄条（collapsed=true）
+     *   → 按 Home 回桌面：homeForeground 已 true、沉浸标记还没刷新
+     *     → want/collapseNow/blankNow 全 false ⇒ applyDockVisible(false)
+     *     → collapsed 被清零、几何没还原
+     *   → 下一 tick 沉浸标记刷新 ⇒ applyDockVisible(true)，wasCollapsed=false
+     *     → 不调 applyGeometry ⇒ 窗口永久停在 24px
+     * ```
+     *
+     * 结果就是底部 112px 里只有 24px 是 CarDesk Dock，其余 88px 露出原车
+     * `CarNavigationBar`（用户实车反馈「dock 栏异常」；诊断包 `dumpsys window`
+     * 实测 `CarDesk 全局 Dock: mFrame=[0,1056][1920,1080]`）。
+     *
+     * 几何本身不会说谎，所以这里直接比几何：只要不是正常态就重新算一遍。
+     * `applyGeometry()` 是幂等的，且正常态下不会触发 `updateViewLayout`。
+     */
+    private fun ensureFullGeometry() {
+        val lp = params ?: return
+        val (w, h) = realSize()
+        if (!DockGeometry.isFullGeometry(lp.width, lp.height, lp.x, lp.y, w, h)) {
+            applyGeometry()
         }
     }
 
@@ -712,13 +743,22 @@ class GlobalDockService : Service() {
     /** 正常态：窗口 + 内容都显示，不透明底盖住原车栏。 */
     private fun applyDockVisible(visible: Boolean) {
         val view = root ?: return
-        val wasCollapsed = collapsed
         cancelCollapse()
-        collapsed = false
-        if (wasCollapsed && visible) applyGeometry()
-        view.visibility = if (visible) View.VISIBLE else View.INVISIBLE
-        applyRootBackground(null, if (visible) OPAQUE_BAR_COLOR else android.graphics.Color.TRANSPARENT)
-        activeBarView?.visibility = if (visible) View.VISIBLE else View.GONE
+        if (visible) {
+            // 第三百二十五轮：显示前先把几何拉回正常态（收起态 24px → 112px）。
+            // 判据是几何本身而不是 `collapsed` —— 见 [ensureFullGeometry] 的说明。
+            ensureFullGeometry()
+            collapsed = false
+            view.visibility = View.VISIBLE
+            applyRootBackground(null, OPAQUE_BAR_COLOR)
+            activeBarView?.visibility = View.VISIBLE
+        } else {
+            // 隐藏只改可见性、**不动几何**：此刻窗口可能还是收起态那条 24px 窄条，
+            // 所以 `collapsed` 必须留真，否则下次显示时无从判断要不要还原几何。
+            view.visibility = View.INVISIBLE
+            applyRootBackground(null, android.graphics.Color.TRANSPARENT)
+            activeBarView?.visibility = View.GONE
+        }
     }
 
     /**
@@ -772,10 +812,11 @@ class GlobalDockService : Service() {
      */
     private fun applyBlank() {
         val view = root ?: return
-        val wasCollapsed = collapsed
         cancelCollapse()
+        // 空白占位同样要占满 112px，所以几何也得先拉回正常态
+        // （第三百二十五轮：改比几何，不再依赖 collapsed 布尔）。
+        ensureFullGeometry()
         collapsed = false
-        if (wasCollapsed) applyGeometry()
         blank = true
         view.visibility = View.VISIBLE
         applyRootBackground(
@@ -799,10 +840,11 @@ class GlobalDockService : Service() {
         cancelCollapse()
         view.visibility = View.VISIBLE
         val (_, h) = realSize()
-        val strip = COLLAPSED_STRIP_PX
-        if (lp.height != strip || lp.y != h - strip) {
+        val strip = DockGeometry.COLLAPSED_STRIP_PX
+        val topY = DockGeometry.collapsedTopY(h)
+        if (lp.height != strip || lp.y != topY) {
             lp.height = strip
-            lp.y = h - strip
+            lp.y = topY
             if (view.parent != null) {
                 runCatching { windowManager.updateViewLayout(view, lp) }
                     .onFailure { Logx.w(LogTags.DOCK, "收起态窗口缩放失败", it) }
@@ -1414,8 +1456,7 @@ class GlobalDockService : Service() {
         /** 展开后多久自动收起。 */
         private const val REVEAL_AUTO_COLLAPSE_MS = 5_000L
 
-        /** 收起态只占屏幕最底部这么高的一条（px）：其余高度还回给 App。 */
-        private const val COLLAPSED_STRIP_PX = 24
+        /** 收起态那一小条的高度 / 位移在 [DockGeometry] 里（纯函数，可单测）。 */
         private const val QUICK_APP_REFRESH_TICKS = 30
 
         /** 每 5s 兜底重绑一次空调状态（observer 可能晚于服务注册）。 */
