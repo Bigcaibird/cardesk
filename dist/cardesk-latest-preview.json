@@ -1,16 +1,16 @@
 {
   "schema": 1,
   "channel": "preview",
-  "version": "2.0.6-preview",
-  "versionCode": 4367,
-  "tag": "v2.0.6-preview",
-  "name": "CarDesk 4367 / 2.0.6-preview（开发版）",
-  "notes": "1. 卡片透明度：Dock 栏底栏也并入「卡片透明度」控制，拖动滑杆时整条底栏与其中控件一起变透明（0% 时只剩描边 + 模糊壁纸）。\n2. 画中画：全屏打开应用后直接切导航页时，承载应用可能停在主屏导致画中画黑屏；现在按屏宽证据判定归属并自动把任务搬回画中画虚拟屏，不再重拉应用。\n3. 补发虚拟屏栈 onResume 唤醒，切回导航页时画面恢复更快。",
-  "publishedAt": "2026-11-29T00:30:05Z",
+  "version": "2.0.7-preview",
+  "versionCode": 4368,
+  "tag": "v2.0.7-preview",
+  "name": "CarDesk 4368 / 2.0.7-preview（开发版）",
+  "notes": "1. 修复日间模式下首页键高亮底发黑的问题：强调色底改为叠在玻璃面上绘制，不再被深色壁纸糊成黑块，观感与设计一致（夜间仍为深青底）。\n2. 卡片透明度：Dock 栏底栏并入「卡片透明度」控制，拖动滑杆时整条底栏与其中控件一起变透明。\n3. 画中画：全屏打开应用后直接切导航页的画中画黑屏修复；按屏宽证据判定承载任务归属并自动搬回画中画虚拟屏，不再重拉应用。",
+  "publishedAt": "2026-11-29T03:32:01Z",
   "apk": {
-    "name": "CarDesk-platform-ecarx-cardesk-4367-preview.apk",
-    "url": "cardesk/preview/CarDesk-platform-ecarx-cardesk-4367-preview.apk",
-    "size": 2202640,
-    "sha256": "d3971d4eca58c73294315ee2087d936d5ae2cf84a6d675285ca54b50ccebfd0a"
+    "name": "CarDesk-platform-ecarx-cardesk-4368-preview.apk",
+    "url": "cardesk/preview/CarDesk-platform-ecarx-cardesk-4368-preview.apk",
+    "size": 2203200,
+    "sha256": "558624261158572d4eb549d4411d5f25b75b5ecea9e0ee4e4b57be40dcada79f"
   }
 }
