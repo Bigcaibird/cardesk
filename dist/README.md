@@ -6,7 +6,7 @@
 
 | 文件 | 包名 | versionCode | versionName | 签名 | SHA-256 |
 | --- | --- | --- | --- | --- | --- |
-| `CarDesk-platform-ecarx-cardesk-4369-preview.apk` | `com.ecarx.cardesk` | **4369** | `2.0.8-preview` | AOSP platform 签名 | `767d7e6dd295ec2fafdf5187a43dac1d83bb6c63201ffb8f4c78ce281404e889` |
+| `CarDesk-platform-ecarx-cardesk-4370-preview.apk` | `com.ecarx.cardesk` | **4370** | `2.0.8-preview` | AOSP platform 签名 | `767d7e6dd295ec2fafdf5187a43dac1d83bb6c63201ffb8f4c78ce281404e889` |
 
 > 更新通道：**开发版**（`preview`）—— R2 清单 `cardesk/preview/latest.json`
 
