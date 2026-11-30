@@ -1002,6 +1002,10 @@ class LauncherView(context: Context) : FrameLayout(context) {
         runCatching {
             com.cardesk.launcher.vehicle.DriveModeAutoStart.apply(context, "桌面启动")
         }.onFailure { Logx.w(LogTags.VEHICLE, "桌面启动自动切换驾驶模式失败", it) }
+        // 自动关闭启停（修复 BUG-20261130-01）：桌面冷起也补一次触发，与开机广播共用 10 分钟冷却
+        runCatching {
+            com.cardesk.launcher.vehicle.IssAutoStart.apply(context, "桌面启动")
+        }.onFailure { Logx.w(LogTags.VEHICLE, "桌面启动自动关闭启停失败", it) }
         runCatching {
             com.cardesk.launcher.core.HotspotController.applyAutoStart(context, "桌面启动")
         }.onFailure { Logx.w(LogTags.SYS, "桌面启动自动热点失败", it) }
@@ -1622,11 +1626,19 @@ class LauncherView(context: Context) : FrameLayout(context) {
             // 第三十二轮：**去掉**「左右滑换背景主题」手势
             // （原）。
             // 换壁纸仍可通过提示条上的圆点（onWallpaperDot）完成。
-            // —— 非车机应用默认开浮窗
+            // 第三百二十七轮：桌面「快捷应用」卡片的点击改成**默认全屏打开**（用户要求）。
+            //
+            // 以前这里是「先试浮窗、失败才全屏」：点快捷应用却弹出一个小窗，
+            // 对卡片这种「像 App 图标一样点一下就用」的入口来说反而多一步（还要再点最大化）。
+            // 现在直接全屏；浮窗仍可从 Dock / 抽屉的小窗入口打开，能力没删。
             onOpenApp = { pkg, label ->
-                if (!showFloat(pkg, label)) launchFullscreen(pkg, label)
+                launchFullscreen(pkg, label)
             }
             onPlayPause = { MusicController.get().playPause(); refresh() }
+            // 第326轮：首页音乐卡**单指横滑切歌**（左滑下一首、右滑上一首）。
+            // 与 Dock 媒体卡同一个下发通道，两处手感/日志口径一致。
+            onMediaNext = { MusicController.get().next(); refresh() }
+            onMediaPrev = { MusicController.get().previous(); refresh() }
             // 第207轮：**首页音乐卡也加收藏按钮**（原来只有导航页组合卡有）。
             //
             // 与导航页同一个数据源、同一个下发通道（`MusicController.toggleFavorite`），

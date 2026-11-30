@@ -1221,6 +1221,16 @@ class Prefs(context: Context) {
         get() = flag("iss_keep_enabled", false)
         set(v) = setFlag("iss_keep_enabled", v)
 
+    /** 「自动关闭启停」上次尝试的时间戳（毫秒）。 */
+    var issAutoLastAt: Long
+        get() = longValue("iss_auto_last_at", 0L)
+        set(v) = setLongValue("iss_auto_last_at", v)
+
+    /** 「自动关闭启停」上次执行的结果（人话，诊断包直接显示）。 */
+    var issAutoLastResult: String
+        get() = stringValue("iss_auto_last_result", "")
+        set(v) = setStringValue("iss_auto_last_result", v)
+
     // ------------------------------------------------------------------ 启动 / Dock / 导航栏
 
     /**

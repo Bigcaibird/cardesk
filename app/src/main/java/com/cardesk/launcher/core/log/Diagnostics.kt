@@ -449,6 +449,13 @@ object Diagnostics {
             sb.append("lastAt: ").append(p.driveModeSwitchLastAt).append('\n')
             sb.append("lastResult: ").append(p.driveModeSwitchLastResult.ifEmpty { "无" }).append('\n')
         }.onFailure { sb.append("驾驶模式自动切换读取失败: ").append(it.message).append('\n') }
+        sb.append("\n---- 发动机启停自动保持（BUG-20261130-01）----\n")
+        runCatching {
+            val p = com.cardesk.launcher.core.Prefs(app)
+            sb.append("enabled: ").append(p.issKeepEnabled).append('\n')
+            sb.append("lastAt: ").append(p.issAutoLastAt).append('\n')
+            sb.append("lastResult: ").append(p.issAutoLastResult.ifEmpty { "无" }).append('\n')
+        }.onFailure { sb.append("发动机启停自动保持读取失败: ").append(it.message).append('\n') }
         sb.append("空调状态: ")
         runCatching { sb.append(VehicleController.state.toString()) }
             .onFailure { sb.append("读取失败: ").append(it.message) }

@@ -60,6 +60,7 @@ TOOLCHAIN="${CARDESK_TOOLCHAIN:-$ROOT/toolchain}"
 
 export JAVA_HOME="${JAVA_HOME:-$TOOLCHAIN/jdk-17.0.20.1+1/Contents/Home}"
 export GRADLE_USER_HOME="${GRADLE_USER_HOME:-$ROOT/.gradle-home}"
+export ANDROID_USER_HOME="${ANDROID_USER_HOME:-$ROOT/.android-home}"
 GRADLE="${CARDESK_GRADLE:-$TOOLCHAIN/gradle-8.7/bin/gradle}"
 AAPT2="${CARDESK_AAPT2:-$TOOLCHAIN/sdk/build-tools/34.0.0/aapt2}"
 
@@ -139,7 +140,7 @@ elif [ "$BUMP" -eq 1 ]; then
     CODE=$((CURRENT_CODE + 1))
     NAME="$(bump_version_name "$CURRENT_NAME" "$CODE")"
     WROTE_VERSION=1
-    echo "== 版本号自动 +1：$CURRENT_CODE → $CODE（基础版本号 $NAME）"
+    echo "== 版本号自动 +1：$CURRENT_CODE → ${CODE}（基础版本号 ${NAME}）"
 else
     CODE="$CURRENT_CODE"
     # 上次是开发版（…-preview）时，重出正式版要把后缀剥掉
@@ -178,7 +179,7 @@ if [ "$WROTE_VERSION" -eq 1 ]; then
     printf 'versionCode=%s\nversionName=%s\n' "$CODE" "$NAME" >> "$TMP_V"
     mv "$TMP_V" "$VERSION_FILE"
 fi
-echo "== 更新通道：$CHANNEL_LABEL（versionCode $CODE / versionName $NAME）"
+echo "== 更新通道：${CHANNEL_LABEL}（versionCode ${CODE} / versionName ${NAME}）"
 
 # ---------------------------------------------------------------- 2) 干净构建目录
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/cardesk-release-XXXXXX")"
@@ -301,7 +302,7 @@ python3 "$REPO/tools/make_manifest.py" \
     --version "$NAME" \
     --code "$CODE" \
     --tag "v$NAME" \
-    --name "CarDesk $CODE / $NAME${CHANNEL_LABEL:+（$CHANNEL_LABEL）}" \
+    --name "CarDesk $CODE / $NAME${CHANNEL_LABEL:+（${CHANNEL_LABEL}）}" \
     --notes "$NOTES" \
     --notes-file "$NOTES_FILE" \
     --channel "$CHANNEL" \
@@ -342,10 +343,10 @@ echo
 echo "==================== 出包完成 ===================="
 echo "文件        : $OUT_NAME"
 echo "包名        : $PACKAGE"
-echo "通道        : $CHANNEL_LABEL（$CHANNEL）"
+echo "通道        : ${CHANNEL_LABEL}（$CHANNEL）"
 echo "versionCode : $CODE"
 echo "versionName : $NAME_IN_APK"
-echo "签名        : AOSP platform（SHA-256 $GOT_CERT）"
+echo "签名        : AOSP platform（SHA-256 ${GOT_CERT}）"
 echo "SHA-256     : $SHA"
 echo "R2 清单     : $MANIFEST"
 echo "R2 对象 key : $R2_PREFIX/$OUT_NAME"

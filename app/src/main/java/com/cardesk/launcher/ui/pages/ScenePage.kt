@@ -28,6 +28,7 @@ import com.cardesk.launcher.core.CarTopGeometryFactory
 import com.cardesk.launcher.core.CarTopPainter
 import com.cardesk.launcher.core.CardStyle
 import com.cardesk.launcher.core.Design
+import com.cardesk.launcher.core.MusicCardSwipe
 import com.cardesk.launcher.core.Palettes
 import com.cardesk.launcher.core.Skin
 import com.cardesk.launcher.core.VehicleStats
@@ -85,6 +86,17 @@ class ScenePage(context: Context) : View(context) {
     var onOpenDrawer: (() -> Unit)? = null
     var onOpenMusic: (() -> Unit)? = null
     var onPlayPause: (() -> Unit)? = null
+
+    /**
+     * 第326轮：音乐卡**单指左滑 = 下一首**。
+     *
+     * 口径与 Dock 媒体卡既有滑动一致（左滑下一首、右滑上一首），
+     * 判定逻辑收敛在 [MusicCardSwipe] 里，本类只负责手势态与跟手位移。
+     */
+    var onMediaNext: (() -> Unit)? = null
+
+    /** 第326轮：音乐卡**单指右滑 = 上一首**。 */
+    var onMediaPrev: (() -> Unit)? = null
     var onSeatHeat: (() -> Unit)? = null
     var onSeatVent: (() -> Unit)? = null
     var onMaxFan: (() -> Unit)? = null
@@ -2763,6 +2775,9 @@ class ScenePage(context: Context) : View(context) {
         card(canvas, rect)
         canvas.save()
         canvas.clipRect(rect.left + 2f, rect.top + 2f, rect.right - 2f, rect.bottom - 2f)
+        // 第326轮：单指横滑切歌时内容跟手位移；卡片底与裁切区不动，
+        // 位移量由 MusicCardSwipe.offset() 夹在 ±40 设计 px，拖不出卡片。
+        if (musicSwipeOffset != 0f) canvas.translate(musicSwipeOffset, 0f)
         // 卡被压窄时（卡片库加卡 / 小档）整体按比例缩，避免控件跑出卡片。
         val k = (w / MUSIC_CARD_W).coerceIn(0.55f, 1f)
 
@@ -2972,6 +2987,42 @@ class ScenePage(context: Context) : View(context) {
             }
         }
         canvas.restore()
+        if (musicSwipeOffset != 0f) drawMusicSwipeHint(canvas, rect)
+    }
+
+    /**
+     * 第326轮：音乐卡横滑时贴在**滑出方向那一侧**的方向提示（「下一首」/「上一首」）。
+     *
+     * 内容跟手位移本身已经给了反馈，再加一句文字，松手前就知道会切到哪边：
+     * 左滑=下一首 ⇒ 提示贴右缘；右滑=上一首 ⇒ 提示贴左缘。
+     * 透明度跟位移量走（滑得越多越清楚），回弹时自然消失。
+     */
+    private fun drawMusicSwipeHint(canvas: Canvas, rect: RectF) {
+        val label = MusicCardSwipe.hintText(musicSwipeOffset)
+        val k = (rect.width() / MUSIC_CARD_W).coerceIn(0.55f, 1f)
+        val alphaF = (abs(musicSwipeOffset) / MusicCardSwipe.MAX_OFFSET_PX).coerceIn(0f, 1f)
+        val alpha = (alphaF * 220f).toInt()
+        if (alpha <= 0) return
+        text.textAlign = Paint.Align.CENTER
+        text.typeface = Typeface.DEFAULT_BOLD
+        text.textSize = (15f * k).coerceAtLeast(12f)
+        val tw = text.measureText(label)
+        val padH = 12f * k
+        val pillH = (30f * k).coerceAtLeast(22f)
+        val pillW = tw + padH * 2f
+        // 提示贴在卡片**右上角**：左侧来源行、右侧播放环都在这儿之外，
+        // 不会压住左上角的来源行、右侧的播放环这些可点内容。
+        val cx = rect.right - 14f * k - pillW / 2f
+        val cy = rect.top + 36f * k
+        fill.color = (alpha shl 24)
+        canvas.drawRoundRect(
+            RectF(cx - pillW / 2f, cy - pillH / 2f, cx + pillW / 2f, cy + pillH / 2f),
+            pillH / 2f,
+            pillH / 2f,
+            fill,
+        )
+        text.color = (alpha shl 24) or 0x00FFFFFF
+        canvas.drawText(label, cx, cy - (text.ascent() + text.descent()) / 2f, text)
     }
 
     /**
@@ -4719,6 +4770,18 @@ class ScenePage(context: Context) : View(context) {
     private var downX = 0f
     private var downY = 0f
     private var downCardId: String? = null
+
+    // ---------------------------------------------------------------- 音乐卡横滑切歌（第326轮）
+    //
+    // 按下时落在音乐卡上才布防；一旦判定成横滑就**接管这只手**：
+    // 取消长按拖拽、取消按压反馈、禁止父容器抢触摸，松手时按方向切歌。
+    // 判定与阻尼都在 `core/MusicCardSwipe`（纯逻辑，有 JVM 单测）。
+    /** 按下点是否落在音乐卡命中区里。 */
+    private var musicSwipeArmed = false
+    /** 本次手势是否已经判定成横滑（成立后不再走拖拽/点击路径）。 */
+    private var musicSwipeActive = false
+    /** 跟手位移（设计坐标 px，负=左滑/下一首）。 */
+    private var musicSwipeOffset = 0f
     private var downCarStatusCard = false
     private var dragCarStatus = false
     private var dragCarStatusStartX = 0f
@@ -4849,6 +4912,10 @@ class ScenePage(context: Context) : View(context) {
                 dragFreeCard = false
                 dragFreeCard = false
                 dragDx = 0f
+                // 第326轮：按下点落在音乐卡上才布防「单指横滑切歌」。
+                musicSwipeArmed = hits["musicCard"]?.contains(x, y) == true
+                musicSwipeActive = false
+                musicSwipeOffset = 0f
                 // 按下反馈：记住按着的是哪一块，画的时候把它缩小。
                 startPress(pressKeyAt(x, y))
                 downCardId = cardRects.entries.firstOrNull { it.value.contains(x, y) }?.key
@@ -4859,6 +4926,33 @@ class ScenePage(context: Context) : View(context) {
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
+                // 第326轮：音乐卡上的单指横滑，先于拖拽/点击判定；
+                // 一旦成立就接管这只手，避免同时触发长按拖卡、整卡点击。
+                if (musicSwipeArmed && !musicSwipeActive) {
+                    val sdx = x - downX
+                    val sdy = y - downY
+                    if (MusicCardSwipe.isSwiping(sdx, sdy)) {
+                        musicSwipeActive = true
+                        // 慢速起手时（>500ms）长按可能已经把卡拎起来了：这里把拖拽态彻底收掉，
+                        // 否则卡会带着「拖起来的描边」被滑走，看着像拖拽而不是切歌。
+                        main.removeCallbacks(longPressRunnable)
+                        longPressFired = false
+                        downCardId = null
+                        downCarStatusCard = false
+                        dragId = null
+                        dragCarStatus = false
+                        dragFreeCard = false
+                        animateDragLift(false)
+                        endPress()
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                        Logx.d(LogTags.SCENE, "音乐卡滑动切歌开始", "dx" to sdx, "dy" to sdy)
+                    }
+                }
+                if (musicSwipeActive) {
+                    musicSwipeOffset = MusicCardSwipe.offset(x - downX)
+                    invalidate()
+                    return true
+                }
                 if (dragCarStatus) {
                     dragCarStatusX = dragCarStatusStartX + (x - dragGrabX)
                     dragCarStatusY = dragCarStatusStartY + (y - dragGrabY)
@@ -4975,6 +5069,32 @@ class ScenePage(context: Context) : View(context) {
                 main.removeCallbacks(longPressRunnable)
                 // 松手：按压缩放弹回去。
                 endPress()
+                if (musicSwipeActive) {
+                    val sdx = x - downX
+                    val sdy = y - downY
+                    val step = MusicCardSwipe.step(sdx, sdy)
+                    musicSwipeActive = false
+                    musicSwipeArmed = false
+                    musicSwipeOffset = 0f
+                    dragId = null
+                    dragFreeCard = false
+                    dragCarStatus = false
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    invalidate()
+                    if (step != 0) {
+                        Logx.event(
+                            LogTags.SCENE,
+                            "音乐卡滑动切歌",
+                            "dir" to MusicCardSwipe.directionName(step),
+                            "dx" to sdx,
+                            "dy" to sdy,
+                            "card" to "music",
+                            "title" to mediaTitle,
+                        )
+                        if (step > 0) onMediaNext?.invoke() else onMediaPrev?.invoke()
+                    }
+                    return true
+                }
                 if (dragCarStatus) {
                     dragCarStatus = false
                     val targetW = CAR_STATUS_CARD_W
@@ -5066,6 +5186,9 @@ class ScenePage(context: Context) : View(context) {
                 dragFreeCard = false
                 downCardId = null
                 downCarStatusCard = false
+                musicSwipeActive = false
+                musicSwipeArmed = false
+                musicSwipeOffset = 0f
                 animateDragLift(false)
                 parent?.requestDisallowInterceptTouchEvent(false)
                 invalidate()

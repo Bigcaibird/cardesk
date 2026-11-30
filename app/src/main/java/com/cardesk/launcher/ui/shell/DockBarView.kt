@@ -124,8 +124,8 @@ class DockBarView(context: Context) : View(context) {
     /**
      * 媒体卡**封面 / 歌名区**被点（第一九七轮：拉起对应音乐 App）。
      *
-     * 与 [onPlay] / [onMediaNext] / [onMediaPrev] 互斥 ——
-     * 三个键在媒体卡**内部**，命中时优先匹配它们。
+     * 与 [onPlay] 互斥 —— 播放键在媒体卡**内部**，命中时优先匹配它。
+     * （第三百二十九轮去掉上下曲按钮后，卡内只剩播放键；切歌改由左右滑动承担。）
      *
      * ## 为什么不是「进我们自己的音乐页」
      *
@@ -648,10 +648,16 @@ class DockBarView(context: Context) : View(context) {
     /**
      * 媒体胶囊（画板 x365..735 / 高 72 / 圆角 28 / 灰白玻璃）。
      *
+     * 第三百二十九轮：按用户要求**去掉上一首 / 下一首**，右侧只留一枚**放大的**
+     * 播放暂停键（白色实心圆 Ø64，按用户「再往左一点、再放大一点」由 Ø56 / 距右 48
+     * 调到 Ø64 / 距右 58），文本区因此向右多让出约 50px。
+     *
+     * 第三百三十轮：用户澄清「圆环大小不用动，只放大圆环内的图标」——圆径保持 Ø64，
+     * 圆内图标由占直径 40% 放大到 50%（三角高 32、竖条高 32）。
+     *
      * 内部从左到右：封面 56×56（圆角 14，青绿渐变 + 音符）→ 标题 19 粗 + 副标题 14 弱
-     * → ⏮（中心 629）→ 播放（白色实心圆，直径 40，中心 666.5）→ ⏭（中心 705）。
-     * 三个键的 x 由**右边缘**反推，和画板一致，也与旧版 `DockMediaLayout` 的
-     * 「从右往左量」同一套思路。
+     * → 播放暂停（白色实心圆 Ø64，圆心距胶囊右边缘 58 = 右缘留 26）。
+     * 按钮的 x 由**右边缘**反推，与旧版「从右往左量」同一套思路。
      */
     private fun drawMedia(canvas: Canvas, left: Float, top: Float, w: Float, h: Float) {
         withPress(canvas, "media", left + w / 2f, top + h / 2f) {
@@ -701,7 +707,7 @@ class DockBarView(context: Context) : View(context) {
 
         // —— 标题 / 副标题（滑动时整体位移 + 露出预览文案）——
         val textLeft = left + COVER_PAD + COVER_SIZE + MEDIA_TEXT_GAP
-        val textW = (left + w - MEDIA_SKIP_FROM_RIGHT - 18f) - textLeft
+        val textW = (left + w - MEDIA_PLAY_FROM_RIGHT - PLAY_BTN / 2f - MEDIA_TEXT_END_GAP) - textLeft
         text.textAlign = Paint.Align.LEFT
         text.typeface = Typeface.DEFAULT
         text.isFakeBoldText = false
@@ -732,47 +738,44 @@ class DockBarView(context: Context) : View(context) {
             canvas.restore()
         }
 
-        // —— 播放键：白色实心圆 40（画板 647..686 / 1004..1043）——
+        // —— 播放暂停键：白色实心圆 Ø64（唯一的一枚键，居右、刻意左移留白）——
         val playCx = left + w - MEDIA_PLAY_FROM_RIGHT
-        val nextCx = left + w - MEDIA_NEXT_FROM_RIGHT
-        val prevCx = left + w - MEDIA_PREV_FROM_RIGHT
         withPress(canvas, "play", playCx, cy) {
             fill.color = Skin.surfaceStrong
             canvas.drawCircle(playCx, cy, PLAY_BTN / 2f, fill)
             fill.color = Skin.TEXT
             if (mediaPlaying) {
-                // 暂停：两根竖条
-                canvas.drawRoundRect(RectF(playCx - 6f, cy - 9f, playCx - 6f + 5f, cy + 9f), 2f, 2f, fill)
-                canvas.drawRoundRect(RectF(playCx + 1f, cy - 9f, playCx + 1f + 5f, cy + 9f), 2f, 2f, fill)
+                // 暂停：两根竖条（第三百三十轮按用户「圆环不动、只放大里面的图标」：
+                // 图标占圆径 50% —— 条高 32 / 条宽 9.6 / 间距 4 / 圆角 3.4）
+                canvas.drawRoundRect(RectF(playCx - 11.6f, cy - 16f, playCx - 2f, cy + 16f), 3.4f, 3.4f, fill)
+                canvas.drawRoundRect(RectF(playCx + 2f, cy - 16f, playCx + 11.6f, cy + 16f), 3.4f, 3.4f, fill)
             } else {
-                // 播放：朝右的三角形（视觉重心右移 1px，才不显得偏左）
+                // 播放：朝右的三角形（高 32 / 宽 28，视觉重心右移 2px，才不显得偏左）
                 val p = Path().apply {
-                    moveTo(playCx - 5f, cy - 8f)
-                    lineTo(playCx + 9f, cy)
-                    lineTo(playCx - 5f, cy + 8f)
+                    moveTo(playCx - 10f, cy - 16f)
+                    lineTo(playCx + 18f, cy)
+                    lineTo(playCx - 10f, cy + 16f)
                     close()
                 }
                 canvas.drawPath(p, fill)
             }
         }
-        withPress(canvas, "mediaNext", nextCx, cy) { skipIcon(canvas, nextCx, cy, next = true) }
-        withPress(canvas, "mediaPrev", prevCx, cy) { skipIcon(canvas, prevCx, cy, next = false) }
 
         // —— 播放进度：只在真的有进度时画一条 3px 的细线（画板静止态没有它）——
+        // 第三百二十九轮：右侧在播放键前收住（画满整条会从 Ø64 大圆的下缘穿过去）。
         if (mediaProgress > 0f) {
+            val trackLeft = left + COVER_PAD
+            val trackRight = left + w - MEDIA_PLAY_FROM_RIGHT - PLAY_BTN / 2f - MEDIA_TEXT_END_GAP
             fill.color = Skin.ACCENT
             canvas.drawRoundRect(
-                RectF(left + COVER_PAD, top + h - 5f, left + COVER_PAD + (w - COVER_PAD * 2) * mediaProgress, top + h - 2f),
+                RectF(trackLeft, top + h - 5f, trackLeft + (trackRight - trackLeft) * mediaProgress, top + h - 2f),
                 2f, 2f, fill,
             )
         }
 
-        // —— 三个键的命中区（纵向撑满胶囊，横向 56）——
-        val keyTop = cy - HIT_MIN / 2f
-        val keyBottom = cy + HIT_MIN / 2f
-        hit["play"] = RectF(playCx - HIT_MIN / 2f, keyTop, playCx + HIT_MIN / 2f, keyBottom)
-        hit["mediaNext"] = RectF(nextCx - HIT_MIN / 2f, keyTop, nextCx + HIT_MIN / 2f, keyBottom)
-        hit["mediaPrev"] = RectF(prevCx - HIT_MIN / 2f, keyTop, prevCx + HIT_MIN / 2f, keyBottom)
+        // —— 播放键命中区（纵向撑满胶囊，横向按按钮直径取整圆可点）——
+        val playHalf = maxOf(PLAY_BTN, HIT_MIN) / 2f
+        hit["play"] = RectF(playCx - playHalf, cy - playHalf, playCx + playHalf, cy + playHalf)
     }
 
     // ================================================================
@@ -1156,38 +1159,6 @@ class DockBarView(context: Context) : View(context) {
         canvas.restore()
     }
 
-    /**
-     * 切歌按钮的图形（第三十七轮新增）。
-     *
-     * - 下一首：三角形朝右 + 右边一条竖条；
-     * - 上一首：左边一条竖条 + 三角形朝左。
-     */
-    private fun skipIcon(canvas: Canvas, cx: Float, cy: Float, next: Boolean) {
-        fill.color = Skin.TEXT_SOFT
-        // 画板：切歌图标高约 26、竖条 3.6 宽，和 40 的播放圆协调。
-        val triH = 11f
-        val barW = 3.4f
-        if (next) {
-            canvas.drawRoundRect(RectF(cx + 5f, cy - triH, cx + 5f + barW, cy + triH), 1.7f, 1.7f, fill)
-            val p = Path().apply {
-                moveTo(cx - 10f, cy - triH)
-                lineTo(cx + 2f, cy)
-                lineTo(cx - 10f, cy + triH)
-                close()
-            }
-            canvas.drawPath(p, fill)
-        } else {
-            canvas.drawRoundRect(RectF(cx - 8f, cy - triH, cx - 8f + barW, cy + triH), 1.7f, 1.7f, fill)
-            val p = Path().apply {
-                moveTo(cx + 10f, cy - triH)
-                lineTo(cx - 2f, cy)
-                lineTo(cx + 10f, cy + triH)
-                close()
-            }
-            canvas.drawPath(p, fill)
-        }
-    }
-
     private fun clip(s: String, paint: Paint, max: Float): String =
         com.cardesk.launcher.core.TextClip.ellipsize(s, { paint.measureText(it) }, max)
 
@@ -1267,8 +1238,6 @@ class DockBarView(context: Context) : View(context) {
         "360" -> "360"
         "media" -> "媒体卡"
         "play" -> "播放键"
-        "mediaNext" -> "下一首"
-        "mediaPrev" -> "上一首"
         "power" -> "电源"
         "fan" -> "风量"
         "A/C" -> "A/C"
@@ -1442,14 +1411,15 @@ class DockBarView(context: Context) : View(context) {
                 // 播放键在媒体卡内部，优先命中（否则会被 media 抢走）
                 val key = when {
                     hit["play"]?.contains(x, y) == true -> "play"
-                    hit["mediaNext"]?.contains(x, y) == true -> "mediaNext"
-                    hit["mediaPrev"]?.contains(x, y) == true -> "mediaPrev"
                     else -> hit.keys.firstOrNull { hit[it]?.contains(x, y) == true }
                 }
                 longPressFired = false
                 if (key == null) return true
                 startPress(key)
-                if (key == "media") {
+                // 第326轮：滑动切歌的布防范围从「整卡」扩到**整块音乐控件**——
+                // 从播放键的圆形命中区上起手也能滑（第三百二十九轮去掉上下曲键后只剩它），
+                // 点击仍然照旧（松手时位移小于阈值就走 UP 里的点击分支）。
+                if (key == "media" || key == "play") {
                     swipeTracking = true
                     swipeTriggered = false
                     swipeDownX = x
@@ -1497,8 +1467,6 @@ class DockBarView(context: Context) : View(context) {
             MotionEvent.ACTION_UP -> {
                 val key = when {
                     hit["play"]?.contains(x, y) == true -> "play"
-                    hit["mediaNext"]?.contains(x, y) == true -> "mediaNext"
-                    hit["mediaPrev"]?.contains(x, y) == true -> "mediaPrev"
                     else -> hit.keys.firstOrNull { hit[it]?.contains(x, y) == true }
                 }
                 parent?.requestDisallowInterceptTouchEvent(false)
@@ -1525,33 +1493,6 @@ class DockBarView(context: Context) : View(context) {
                         return true
                     }
                     if (abs(dx) < SWIPE_TRIGGER_PX && abs(dy) < SWIPE_TRIGGER_PX) {
-                        // 第三十七轮：上一首 / 下一首按钮
-                        if (hit["mediaNext"]?.contains(x, y) == true) {
-                            Logx.event(
-                                LogTags.DOCK,
-                                "Dock 按键点击",
-                                "key" to "mediaNext",
-                                "label" to keyLabel("mediaNext"),
-                                "title" to mediaTitle,
-                            )
-                            onMediaNext?.invoke()
-                            resetSwipe()
-                            performClick()
-                            return true
-                        }
-                        if (hit["mediaPrev"]?.contains(x, y) == true) {
-                            Logx.event(
-                                LogTags.DOCK,
-                                "Dock 按键点击",
-                                "key" to "mediaPrev",
-                                "label" to keyLabel("mediaPrev"),
-                                "title" to mediaTitle,
-                            )
-                            onMediaPrev?.invoke()
-                            resetSwipe()
-                            performClick()
-                            return true
-                        }
                         // 点在播放键上 → 播放/暂停；点在封面 / 歌名区 → 拉起对应音乐 App（第一九七轮）
                         //
                         // `longPressFired` 判据：长按媒体卡会开媒体浮窗，
@@ -1576,8 +1517,7 @@ class DockBarView(context: Context) : View(context) {
                             )
                             // 第一九七轮：这里**不再**跳我们自己的音乐页，
                             // 改成「拉起当前正在使用的音乐 App」。
-                            // 上下曲 / 播放三个键在上面各自先判过了，
-                            // 走到这里的只可能是封面 / 歌名区。
+                            // 播放键在上面先判过了，走到这里的只可能是封面 / 歌名区。
                             onMediaOpenApp?.invoke()
                         }
                         resetSwipe()
@@ -1604,8 +1544,6 @@ class DockBarView(context: Context) : View(context) {
                         "split" -> onSplit?.invoke()
                         "360" -> on360?.invoke()
                         "play" -> onPlay?.invoke()
-                        "mediaNext" -> onMediaNext?.invoke()
-                        "mediaPrev" -> onMediaPrev?.invoke()
                         "power" -> onPower?.invoke()
                         "fan" -> onFan?.invoke()
                         "A/C" -> onAc?.invoke()
@@ -1784,16 +1722,28 @@ class DockBarView(context: Context) : View(context) {
         /** 封面与标题之间的间距。 */
         const val MEDIA_TEXT_GAP = 16f
 
-        /** 三个媒体键的圆心距**胶囊右边缘**的距离（画板：705 / 666.5 / 629，右边缘 735）。 */
-        const val MEDIA_NEXT_FROM_RIGHT = 30f
-        const val MEDIA_PLAY_FROM_RIGHT = 68f
-        const val MEDIA_PREV_FROM_RIGHT = 106f
+        /**
+         * 播放暂停键圆心距**胶囊右边缘**的距离。
+         *
+         * 第三百二十九轮去掉上下曲后，右侧只剩这一枚键：圆心距右边缘 58、
+         * 圆半径 32 ⇒ 圆的右缘距胶囊右边缘 26（按用户「再往左一点」从 48 左移 10，
+         * 右侧留白比封面的 8 宽，避免大圆贴边显得「顶出去」）。
+         */
+        const val MEDIA_PLAY_FROM_RIGHT = 58f
 
-        /** 文本区右边界与「上一首」键之间留的间距（给切歌图标让位）。 */
-        const val MEDIA_SKIP_FROM_RIGHT = 124f
+        /** 文本区右边界与播放键之间的间距（避免标题贴到白色圆上）。 */
+        const val MEDIA_TEXT_END_GAP = 20f
 
-        /** 播放键白色实心圆直径（画板 40）。 */
-        const val PLAY_BTN = 40f
+        /**
+         * 播放键白色实心圆直径。
+         *
+         * 原画板 40；第三百二十九轮先放大到 56，再按用户「再放大一点」放大到 64
+         * （72 高的胶囊上下各留 4，视觉上顶到胶囊内缘，是整条 Dock 里最大的一枚键）。
+         * 第三百三十轮用户澄清「圆环大小不用动，只放大圆环内的图标」⇒ 本值保持 64，
+         * 只把圆内图标放大到占直径 50%（见 drawMediaCard 里的三角/竖条坐标）。
+         * 触控命中区按 `maxOf(PLAY_BTN, HIT_MIN)` 取，保证圆面全可点。
+         */
+        const val PLAY_BTN = 64f
 
         /** 电源键中心 x（只有一个描边图标，无底板）。 */
         const val POWER_CX = 792f
