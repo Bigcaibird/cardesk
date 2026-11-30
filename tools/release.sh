@@ -20,6 +20,10 @@
 #   tools/release.sh --notes "这轮更新了什么"          # 写进 R2 更新清单的更新说明
 #   tools/release.sh --notes-file notes.md            # 更新说明从文件读（优先于 --notes）
 #
+# 更新说明的**首行固定是**「Cardesk 交流反馈群：170220182」（make_manifest.py 自动加，
+# 重复生成不会叠加）。上传到 R2 成功后（tools/publish_r2.py）会自动把版本号与更新
+# 说明推送到该 QQ 群。
+#
 # ## 两条更新通道（第三百零九轮）
 #
 # | 通道 | versionName | 产物 | R2 |
@@ -289,8 +293,8 @@ if [ -n "$NOTES_FILE" ] && [ ! -f "$NOTES_FILE" ]; then
 fi
 # 清单里的 notes 会显示在 App 的「发现新版本」弹窗里；漏了就等于用户看不到更新说明。
 if [ -z "$NOTES" ] && [ -z "$NOTES_FILE" ]; then
-    echo "⚠️  没有传 --notes / --notes-file：本版 latest.json 的 notes 会是空字符串，" >&2
-    echo "   在线更新弹窗将没有更新说明。补说明：tools/release.sh --no-bump --notes \"...\"" >&2
+    echo "⚠️  没有传 --notes / --notes-file：本版 latest.json 的 notes 只有交流群号，没有更新说明，" >&2
+    echo "   在线更新弹窗里等于没写更新内容。补说明：tools/release.sh --no-bump --notes \"...\"" >&2
 fi
 python3 "$REPO/tools/make_manifest.py" \
     --apk "$OUT" \
@@ -350,4 +354,5 @@ echo "上传："
 echo "  set -a; . ./R2.txt; set +a"
 echo "  python3 tools/publish_r2.py --bucket file --channel $CHANNEL \\"
 echo "      --apk $OUT --manifest $MANIFEST"
+echo "（上传成功会自动把版本号 + 更新说明推送到 QQ 群 170220182）"
 echo "===================================================="

@@ -25,6 +25,17 @@ import sys
 DEFAULT_KEY_PREFIX = "cardesk"
 # 第三百零九轮：更新分两条通道 —— 开发版的对象前缀 / 清单路径
 PREVIEW_KEY_PREFIX = "cardesk/preview"
+# 第三百二十九轮：R2 清单的更新说明**首行固定带交流群号**（用户 2026-11-30 要求），
+# 这样 App 的更新弹窗里也能看到；重复生成时不会叠加第二行。
+CONTACT_LINE = "Cardesk 交流反馈群：170220182"
+
+
+def with_contact_line(notes):
+    """把交流群号放到更新说明首行（幂等）。"""
+    body = (notes or "").strip()
+    if body.startswith(CONTACT_LINE):
+        return body
+    return CONTACT_LINE + ("\n\n" + body if body else "")
 
 
 def sha256_of(path):
@@ -67,6 +78,7 @@ def main():
     if args.notes_file and os.path.isfile(args.notes_file):
         with open(args.notes_file, "r", encoding="utf-8") as f:
             notes = f.read().strip()
+    notes = with_contact_line(notes)
 
     prefix = args.key_prefix or (
         PREVIEW_KEY_PREFIX if args.channel == "preview" else DEFAULT_KEY_PREFIX

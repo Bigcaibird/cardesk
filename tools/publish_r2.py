@@ -23,6 +23,11 @@ R2 的密钥在 Cloudflare 控制台 R2 → Manage R2 API Tokens 里创建，
         --manifest dist/cardesk-latest.json
 
 上传完会回读校验（长度 + SHA-256 对不上就报错退出）。
+
+第三百二十九轮：**安装包与清单都上传成功之后，自动把版本号与 release note
+推送到 CarDesk 交流反馈 QQ 群**（`tools/notify_release_qq.py`）——
+「发布」到 R2 才算发布，只出包不上传不会打扰群。推送失败只 warning，
+不影响已完成的发布；`--no-qq` 可跳过本次推送。
 """
 import argparse
 import datetime
@@ -424,6 +429,31 @@ def _collect_wallpaper_files(files, directory):
     return out
 
 
+def _notify_qq_release(manifest_path, channel, dry_run=False):
+    """发布成功后推送 QQ 群；失败只警告，不改变发布结果。"""
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "notify_release_qq.py")
+    cmd = [sys.executable, script, "--manifest", manifest_path, "--channel", channel]
+    if dry_run:
+        cmd.append("--dry-run")
+    else:
+        cmd.append("--quiet")
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"!! QQ 群推送没跑起来（不影响发布）：{exc}")
+        return
+    out = (proc.stdout or "").strip()
+    if dry_run:
+        if out:
+            print(out)
+        return
+    if proc.returncode == 0:
+        print("== QQ 群推送：已送达 CarDesk 交流反馈群（170220182）")
+    else:
+        detail = (proc.stderr or out or "").strip().splitlines()
+        print(f"!! QQ 群推送未送达（不影响发布）：{detail[-1] if detail else '未知原因'}")
+
+
 def main():
     ap = argparse.ArgumentParser(description="上传安装包/更新清单或静态/动态壁纸资源到 R2")
     ap.add_argument("--account-id", default="889bd2a63b8928674c13e38148873176")
@@ -460,6 +490,8 @@ def main():
     ap.add_argument("--delete-wallpaper", action="append", default=[], help="删除 R2 上指定壁纸（完整 key）并重建清单")
     ap.add_argument("--rebuild-wallpaper-index", action="store_true", help="扫描 R2 现有壁纸并重写 cardesk/wallpapers.json")
     ap.add_argument("--dry-run", action="store_true", help="只打印要传什么，不真的上传")
+    ap.add_argument("--no-qq", action="store_true", help="发布成功后不推送 QQ 群（仅本机验证时用）")
+    ap.add_argument("--qq-dry-run", action="store_true", help="上传照常做，但 QQ 推送只打印不发送")
     args = ap.parse_args()
 
     # 第三百零九轮：两条通道各自一套前缀 —— 正式版在 cardesk/，
@@ -562,6 +594,14 @@ def main():
 
     if not did_anything:
         sys.exit("没东西可传：请传 --apk / --manifest / --wallpaper / --wallpaper-dir / --rebuild-wallpaper-index")
+
+    # ---- 5. 发布完成 → 推送 QQ 群（第三百二十九轮）----
+    # 只有 APK + 清单都上传并回读校验通过，才算「发布」；壁纸上传不算。
+    if args.apk and args.manifest and not args.no_qq:
+        if args.dry_run and args.qq_dry_run:
+            _notify_qq_release(args.manifest, args.channel, dry_run=True)
+        elif not args.dry_run:
+            _notify_qq_release(args.manifest, args.channel, dry_run=args.qq_dry_run)
 
     print("\n上传完成。")
 
