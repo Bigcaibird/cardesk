@@ -91,7 +91,7 @@ while [ $# -gt 0 ]; do
             # 第一九五轮：包名锁死成 com.ecarx.cardesk。
             # 传同一个值当没传；传别的直接拒绝（别让「替换版」从发布脚本里溜出去）。
             if [ "$2" != "$PACKAGE" ]; then
-                echo "包名已固定为 $PACKAGE（不接受 '$2'）" >&2
+                echo "包名已固定为 ${PACKAGE}（不接受 '$2'）" >&2
                 echo "要出别的包请自己跑 gradle assembleSystem -PcardeskPackage=..." >&2
                 exit 2
             fi
@@ -219,16 +219,16 @@ BADGING="$("$AAPT2" dump badging "$APK" | head -1)"
 echo "== badging：$BADGING"
 case "$BADGING" in
     *"name='$PACKAGE'"*) : ;;
-    *) echo "包名对不上（期望 $PACKAGE）" >&2; exit 1 ;;
+    *) echo "包名对不上（期望 ${PACKAGE}）" >&2; exit 1 ;;
 esac
 case "$BADGING" in
     *"versionCode='$CODE'"*) : ;;
-    *) echo "versionCode 对不上（期望 $CODE）" >&2; exit 1 ;;
+    *) echo "versionCode 对不上（期望 ${CODE}）" >&2; exit 1 ;;
 esac
 # 第三百零九轮：通道要能从 versionName 一眼看出来（诊断包/更新弹窗都靠它）
 case "$BADGING" in
     *"versionName='$NAME_IN_APK'"*) : ;;
-    *) echo "versionName 对不上（期望 $NAME_IN_APK；通道 $CHANNEL_LABEL）" >&2; exit 1 ;;
+    *) echo "versionName 对不上（期望 ${NAME_IN_APK}；通道 ${CHANNEL_LABEL}）" >&2; exit 1 ;;
 esac
 
 # ---------------------------------------------------------------- 3.5) 平台证书校验
@@ -250,7 +250,7 @@ fi
 GOT_CERT="$("$JAVA_HOME/bin/java" -cp "$APKSIGNER_JAR" com.android.apksigner.ApkSignerTool \
     verify --print-certs "$APK" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
 if [ "$GOT_CERT" != "$PLATFORM_SHA256" ]; then
-    echo "证书不对：期望 $PLATFORM_SHA256，实际 '$GOT_CERT'" >&2
+    echo "证书不对：期望 ${PLATFORM_SHA256}，实际 '$GOT_CERT'" >&2
     echo "（这个包装到车机上会因为签名不符拿不到车控权限）" >&2
     echo "检查 $REPO/platform-key/ 是否存在（平台私钥不入库）" >&2
     exit 1
@@ -334,7 +334,7 @@ python3 "$REPO/tools/make_manifest.py" \
         find "$DIST" -maxdepth 1 -name '*.apk' ! -name "$OUT_NAME" -print | sort | while read -r f; do
             base="$(basename "$f")"
             info="$("$AAPT2" dump badging "$f" 2>/dev/null | head -1 | sed -E "s/.*name='([^']+)'.*versionCode='([^']+)'.*/\1 \/\2/" || true)"
-            echo "| \`$base\` | 旧包（$info），**不要装** |"
+            echo "| \`$base\` | 旧包（${info}），**不要装** |"
         done
     fi
 } > "$DIST/README.md"
@@ -343,7 +343,7 @@ echo
 echo "==================== 出包完成 ===================="
 echo "文件        : $OUT_NAME"
 echo "包名        : $PACKAGE"
-echo "通道        : ${CHANNEL_LABEL}（$CHANNEL）"
+echo "通道        : ${CHANNEL_LABEL}（${CHANNEL}）"
 echo "versionCode : $CODE"
 echo "versionName : $NAME_IN_APK"
 echo "签名        : AOSP platform（SHA-256 ${GOT_CERT}）"
