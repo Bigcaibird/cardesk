@@ -78,6 +78,71 @@ object WeatherCity {
     }
 
     /**
+     * 从高德的「省-市-区」城市文件里取**区县名**（第三三〇轮）。
+     *
+     * 同一份文件里第三段就是区县（`北京市-北京市-东城区` → 「东城区」），
+     * 以前只取了第二段，所以有 GPS 时只能显示到市级、无 GPS 兜底时也只到市级。
+     *
+     * @return 规范化后的区县名；文件为空 / 没有第三段 / 格式不认识 → null
+     */
+    fun pickDistrictFromAmapFile(text: String?): String? {
+        val raw = text?.trim().orEmpty()
+        if (raw.isEmpty()) return null
+        val parts = raw.split('-').map { it.trim() }.filter { it.isNotEmpty() }
+        if (parts.size < 3) return null
+        return normalizeDistrictName(parts[2])
+    }
+
+    /**
+     * 区县名规范化（第三三〇轮）。
+     *
+     * 与 [normalizeCityName] 相反：**保留**「区/县/旗/市/镇/乡/街道」后缀
+     * （「拱墅区」不能变成「拱墅」），但还要
+     * - 去掉前面的省市前缀（「浙江省杭州市拱墅区」→「拱墅区」）；
+     * - 把反查接口偶发返回的繁体后缀归一（「拱墅區」→「拱墅区」）；
+     * - 丢掉明显不是行政区名的值（英文、带数字、过长）。
+     *
+     * @return 规范化后的区县名；认不出来 → null
+     */
+    fun normalizeDistrictName(raw: String?): String? {
+        var name = raw?.trim().orEmpty().replace(Regex("\\s+"), "")
+        if (name.isEmpty()) return null
+        // 反查接口有时给繁体（BigDataCloud 的 zh 档位就是这样），只归一到简体后缀。
+        name = name.replace("區", "区").replace("縣", "县").replace("鎮", "镇")
+            .replace("鄉", "乡").replace("臺", "台")
+        // 去掉省市前缀（「浙江省杭州市拱墅区」→「杭州市拱墅区」→「拱墅区」）。
+        // 「市」只在不是名字开头时才截：「市中区」这种地名不能截成「中区」。
+        val provinceCut = name.lastIndexOf("省")
+        if (provinceCut in 0 until name.length - 1) name = name.substring(provinceCut + 1)
+        val cityCut = name.lastIndexOf("市")
+        if (cityCut in 2 until name.length - 1) name = name.substring(cityCut + 1)
+        if (name.isEmpty() || name.length > 12) return null
+        if (name.any { it in '0'..'9' }) return null
+        val suffixOk = name.endsWith("区") || name.endsWith("县") || name.endsWith("旗") ||
+            name.endsWith("市") || name.endsWith("镇") || name.endsWith("乡") ||
+            name.endsWith("街道")
+        return if (suffixOk) name else null
+    }
+
+    /**
+     * 首页 / 状态栏显示用的地名（第三三〇轮）。
+     *
+     * - 城市与区县都为空 → `""`
+     * - 只有城市 → 「杭州」
+     * - 都有 → 「杭州 拱墅区」
+     *
+     * 两处复用同一个字符串，避免首页与状态栏各写一版格式。
+     */
+    fun displayPlaceName(city: String?, district: String?): String {
+        val c = city?.trim().orEmpty()
+        val d = district?.trim().orEmpty()
+        if (c.isEmpty()) return d
+        // 去掉「市」后缀后与城市同名（反查把市当区县返回）时按同一个地名处理。
+        if (d.isEmpty() || d == c || d == (c + "市")) return c
+        return "$c $d"
+    }
+
+    /**
      * 城市名 → 地理编码接口 URL。
      *
      * 用 open-meteo 的 geocoding（和天气同一个服务商，车联网不通时也能一起挂）。

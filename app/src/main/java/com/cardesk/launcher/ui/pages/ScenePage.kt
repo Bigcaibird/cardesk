@@ -578,6 +578,19 @@ class ScenePage(context: Context) : View(context) {
             logWeatherRefresh()
         }
 
+    /**
+     * 天气区县（第三三〇轮）。
+     *
+     * 为空 = 只显示城市（老行为）；不为空时天气详情显示「杭州 拱墅区 • 晴」。
+     */
+    var weatherDistrict: String = ""
+        set(value) {
+            if (field == value) return
+            field = value
+            sceneDirty = true
+            logWeatherRefresh()
+        }
+
     /** 天气描述（`WeatherDesk.KEY_SKY`），决定天气图标。 */
     var weatherSky: String = ""
         set(value) {
@@ -610,7 +623,7 @@ class ScenePage(context: Context) : View(context) {
         }
 
     /** 上一次已落盘的天气快照（用于去重，避免车辆信号刷新时重复打日志）。 */
-    private var lastWeatherLog: Triple<String, String, Int?>? = null
+    private var lastWeatherLog: List<Any?>? = null
 
     /**
      * 天气数据刷新落盘日志（城市 / 天气 / 温度）。
@@ -619,13 +632,14 @@ class ScenePage(context: Context) : View(context) {
      * 这里只在三项数据整体变化时记一条，能看出天气到底有没有拉到。
      */
     private fun logWeatherRefresh() {
-        val snapshot = Triple(weatherCity, weatherSky, weatherTemp)
+        val snapshot = listOf<Any?>(weatherCity, weatherDistrict, weatherSky, weatherTemp)
         if (snapshot == lastWeatherLog) return
         lastWeatherLog = snapshot
         Logx.i(
             LogTags.SCENE,
             "天气数据刷新",
             "city" to weatherCity,
+            "district" to weatherDistrict,
             "sky" to weatherSky,
             "temp" to weatherTemp,
         )
@@ -2272,7 +2286,12 @@ class ScenePage(context: Context) : View(context) {
      */
     private fun weatherDetailText(): String {
         val parts = ArrayList<String>(2)
-        if (weatherCity.isNotEmpty()) parts.add(weatherCity)
+        // 第三三〇轮：地名带上区县（「杭州 拱墅区」），没有区县就只显示城市。
+        val place = com.cardesk.launcher.core.WeatherCity.displayPlaceName(
+            weatherCity,
+            weatherDistrict,
+        )
+        if (place.isNotEmpty()) parts.add(place)
         if (weatherSky.isNotEmpty()) parts.add(weatherSky)
         if (parts.isEmpty()) return "天气获取中"
         return parts.joinToString(" • ").replace(" · ", " • ")

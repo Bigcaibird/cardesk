@@ -1469,6 +1469,16 @@ class Prefs(context: Context) {
         set(v) = setStringValue(KEY_WEATHER_AREA_CODE, v)
 
     /**
+     * 最近一次拿到的**区县名**（高德区域广播带的 `DISTRICT_NAME`，第三三〇轮）。
+     *
+     * 真机上「只到市级」的根因是显示层只用了城市名：区县其实一直在广播里，
+     * 只是没被存下来。这里单开一个键，避免与 [weatherCity] 互相覆盖。
+     */
+    var weatherDistrict: String
+        get() = stringValue(KEY_WEATHER_DISTRICT, "")
+        set(v) = setStringValue(KEY_WEATHER_DISTRICT, v)
+
+    /**
      * 最近一次成功定位的纬度（没有则是 `NaN`）。
      *
      * 拿到位置就存下来：车机 GNSS 可能几小时都不更新，
@@ -1586,6 +1596,9 @@ class Prefs(context: Context) {
 
         /** 天气定位：最近一次拿到的区划码。 */
         const val KEY_WEATHER_AREA_CODE = "weather_fix_area_code"
+
+        /** 天气定位：最近一次拿到的区县名（第三三〇轮）。 */
+        const val KEY_WEATHER_DISTRICT = "weather_fix_district"
 
         /** 天气定位：最近一次成功定位的纬度。 */
         const val KEY_WEATHER_FIX_LAT = "weather_fix_lat"

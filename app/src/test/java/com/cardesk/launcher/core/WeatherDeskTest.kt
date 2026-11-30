@@ -249,9 +249,12 @@ class WeatherDeskTest {
     @Test
     fun reverseUrls_carryCoordinates() {
         assertTrue(bigDataCloudUrl(30.25, 120.15).contains("latitude=30.25"))
-        assertTrue(bigDataCloudUrl(30.25, 120.15).contains("localityLanguage=zh"))
+        // 第三三〇轮：zh 会给繁体区县（拱墅區），改 zh-Hans 拿简体。
+        assertTrue(bigDataCloudUrl(30.25, 120.15).contains("localityLanguage=zh-Hans"))
         assertTrue(nominatimUrl(30.25, 120.15).contains("lat=30.25"))
         assertTrue(nominatimUrl(30.25, 120.15).contains("accept-language=zh-CN,zh"))
+        // 第三三〇轮：zoom=10 只到市级，抬到 14 才能拿到区县。
+        assertTrue(nominatimUrl(30.25, 120.15).contains("zoom=14"))
     }
 
     // ---------------------------------------------------------------- 持久化键名
@@ -261,6 +264,7 @@ class WeatherDeskTest {
         assertEquals("weather_last_city", WEATHER_KEY_CITY)
         assertEquals("weather_last_sky", WEATHER_KEY_SKY)
         assertEquals("weather_last_temp", WEATHER_KEY_TEMP)
+        assertEquals("weather_last_district", WEATHER_KEY_DISTRICT)
         assertEquals("cardesk", WEATHER_PREFS_NAME)
     }
 
@@ -431,5 +435,87 @@ class WeatherDeskTest {
     @Test
     fun pickAny_emptyIsNull() {
         assertNull(pickAnyLocation(emptyList()))
+    }
+
+    // ---------------------------------------------------------------- 区县（第三三〇轮）
+
+    @Test
+    fun countyLevel_acceptsCountyAndCitySuffixes() {
+        assertEquals("拱墅区", countyLevelName("拱墅区"))
+        assertEquals("余杭区", countyLevelName("余杭区"))
+        assertEquals("桐庐县", countyLevelName("桐庐县"))
+        assertEquals("义乌市", countyLevelName("义乌市"))
+        assertEquals("鄂温克族自治旗", countyLevelName("鄂温克族自治旗"))
+    }
+
+    @Test
+    fun countyLevel_rejectsTownshipAndJunk() {
+        // 乡镇/街道能拿到（BDC adminLevel=8），但本轮不显示，避免地名忽长忽短。
+        assertNull(countyLevelName("东新街道"))
+        // 只有省名时不是区县；只到市级的值（「杭州市」）由上层按同名城市去重。
+        assertNull(countyLevelName("浙江省"))
+        assertNull(countyLevelName("Gongshu"))
+        assertNull(countyLevelName(""))
+        assertNull(countyLevelName(null))
+    }
+
+    @Test
+    fun countyLevel_normalizesTraditionalSuffix() {
+        assertEquals("拱墅区", countyLevelName("拱墅區"))
+    }
+
+    @Test
+    fun sameCity_ignoresCitySuffix() {
+        assertTrue(sameCityName("杭州市", "杭州"))
+        assertFalse(sameCityName("杭州市", "苏州市"))
+        assertFalse(sameCityName("", "杭州"))
+    }
+
+    @Test
+    fun parseBigDataCloudPlace_deepestCountyAndSimplified() {
+        // 真实响应形状（lat=30.3195, lon=120.1630, localityLanguage=zh-Hans）
+        val json = """
+            {"city":"杭州市","locality":"拱墅区",
+             "localityInfo":{"administrative":[
+               {"name":"中华人民共和国","adminLevel":2},
+               {"name":"浙江省","adminLevel":4},
+               {"name":"杭州市","adminLevel":5},
+               {"name":"拱墅区","adminLevel":6},
+               {"name":"东新街道","adminLevel":8}]}}
+        """.trimIndent()
+        val place = parseBigDataCloudPlace(json)
+        assertEquals("杭州市", place.city)
+        assertEquals("拱墅区", place.district)
+    }
+
+    @Test
+    fun parseBigDataCloudPlace_fallsBackToLocality() {
+        val json = """{"city":"杭州市","locality":"拱墅区"}"""
+        assertEquals("拱墅区", parseBigDataCloudPlace(json).district)
+    }
+
+    @Test
+    fun parseBigDataCloudPlace_skipsDistrictEqualToCity() {
+        val json = """
+            {"city":"杭州市","localityInfo":{"administrative":[
+              {"name":"杭州市","adminLevel":5}]}}
+        """.trimIndent()
+        assertEquals("", parseBigDataCloudPlace(json).district)
+    }
+
+    @Test
+    fun parseNominatimPlace_readsCountyAndSuburb() {
+        val json = """
+            {"address":{"suburb":"拱墅区","county":"杭州市","state":"浙江省","country":"中国"}}
+        """.trimIndent()
+        val place = parseNominatimPlace(json)
+        assertEquals("杭州市", place.city)
+        assertEquals("拱墅区", place.district)
+    }
+
+    @Test
+    fun parseNominatimPlace_skipsDistrictEqualToCity() {
+        val json = """{"address":{"city":"杭州市","county":"杭州市","state":"浙江省"}}"""
+        assertEquals("", parseNominatimPlace(json).district)
     }
 }

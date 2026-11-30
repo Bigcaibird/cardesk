@@ -81,4 +81,42 @@ class WeatherCityTest {
         // 纬度越界
         assertNull(WeatherCity.parseCityGeocode("{\"results\":[{\"latitude\":999,\"longitude\":10}]}"))
     }
+
+    // ---------------------------------------------------------------- 区县（第三三〇轮）
+
+    @Test
+    fun pickDistrictFromAmapFile_takesThirdSegment() {
+        assertEquals("东城区", WeatherCity.pickDistrictFromAmapFile("北京市-北京市-东城区"))
+        assertEquals("拱墅区", WeatherCity.pickDistrictFromAmapFile("浙江省-杭州市-拱墅区"))
+        // 只有「省-市」两段时没有区县，不能瞎猜
+        assertNull(WeatherCity.pickDistrictFromAmapFile("浙江省-杭州市"))
+        assertNull(WeatherCity.pickDistrictFromAmapFile(null))
+        assertNull(WeatherCity.pickDistrictFromAmapFile(""))
+    }
+
+    @Test
+    fun normalizeDistrictName_keepsAdminSuffix() {
+        assertEquals("拱墅区", WeatherCity.normalizeDistrictName("拱墅区"))
+        // 反查接口的繁体后缀要归一
+        assertEquals("拱墅区", WeatherCity.normalizeDistrictName("拱墅區"))
+        // 带省市前缀时只留区县
+        assertEquals("拱墅区", WeatherCity.normalizeDistrictName(" 浙江省杭州市拱墅区 "))
+        // 「市中区」不能从「市」处截断
+        assertEquals("市中区", WeatherCity.normalizeDistrictName("市中区"))
+        // 街道也认（是否显示由上层 countyLevelName 决定）
+        assertEquals("东新街道", WeatherCity.normalizeDistrictName("东新街道"))
+        assertNull(WeatherCity.normalizeDistrictName("Gongshu"))
+        assertNull(WeatherCity.normalizeDistrictName("330105"))
+        assertNull(WeatherCity.normalizeDistrictName(""))
+    }
+
+    @Test
+    fun displayPlaceName_formatsCityAndDistrict() {
+        assertEquals("杭州 拱墅区", WeatherCity.displayPlaceName("杭州", "拱墅区"))
+        assertEquals("杭州", WeatherCity.displayPlaceName("杭州", ""))
+        assertEquals("拱墅区", WeatherCity.displayPlaceName("", "拱墅区"))
+        // 反查把市当区县返回时不能显示成「杭州 杭州市」
+        assertEquals("杭州", WeatherCity.displayPlaceName("杭州", "杭州市"))
+        assertEquals("", WeatherCity.displayPlaceName("", ""))
+    }
 }
