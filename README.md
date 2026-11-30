@@ -11,6 +11,8 @@
 
 逐轮开发记录见 [CHANGELOG.md](CHANGELOG.md)。
 
+遇到问题或想交流反馈，欢迎加入 [CarDesk 交流反馈 QQ 群（170220182）](#交流反馈)。
+
 ---
 
 ## 特性一览
@@ -236,6 +238,13 @@ python3 tools/publish_r2.py --bucket file --channel stable \
   --manifest dist/cardesk-latest.json
 ```
 
+- 更新清单的 `notes` **首行固定是**「Cardesk 交流反馈群：170220182」
+  （`tools/make_manifest.py` 自动加，重复生成不会叠加），App 的更新弹窗里也能看到；
+- 安装包与清单**都上传并回读校验通过后**，`tools/publish_r2.py` 会自动把
+  **版本号 + 更新说明 + 下载地址**推送到该 QQ 群（`tools/notify_release_qq.py`，
+  走本机 DSH 投递接口，配置见 `tools/qq-notify.json`）。推送失败只告警，
+  不影响已经完成的发布；`--no-qq` 跳过本次推送，只出包不上传则不会推送。
+
 ### 发布状态
 
 | 项 | 值 |
@@ -278,6 +287,20 @@ cardesk/
 ├── LICENSE                              许可条款（PolyForm Noncommercial + 署名要求）
 └── CHANGELOG.md                         逐轮开发记录
 ```
+
+---
+
+## 交流反馈
+
+遇到问题、想提建议，或者想第一时间拿到开发版，欢迎扫码加入
+**CarDesk 交流反馈群（群号 170220182）**：
+
+<p align="center">
+  <img src="docs/assets/qq-group-170220182.jpg" alt="Cardesk 交流反馈群二维码（群号 170220182）" width="320">
+</p>
+
+群里直接反馈即可。如果能附上「设置 → 诊断日志 → **导出诊断包**」生成的 zip
+（落在车机 `Download/CarDesk/`），定位会快很多。
 
 ---
 

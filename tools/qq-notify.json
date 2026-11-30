@@ -1,0 +1,8 @@
+{
+  "endpoint": "http://127.0.0.1:49717/api/dsh-im/delivery/messages",
+  "botId": "qq_8d3f1e3f0512edfb19cf682f",
+  "targetId": "qq_group_bugintake",
+  "groupName": "Cardesk 交流反馈群（170220182）",
+  "timeoutSeconds": 20,
+  "enabled": true
+}
