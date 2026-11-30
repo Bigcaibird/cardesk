@@ -155,6 +155,17 @@ object AmapAreaInfo {
         return null
     }
 
+    /**
+     * 从区域信息里挑一个**区县名**（纯逻辑，第三三〇轮）。
+     *
+     * 高德广播的 `DISTRICT_NAME` 一直带着区县（如「拱墅区」），
+     * 以前只取了 [pickCity]，于是显示层永远只到市级。
+     *
+     * @return 规范化后的区县名；没有 / 认不出来 → null
+     */
+    fun pickDistrict(area: Area?): String? =
+        WeatherCity.normalizeDistrictName(area?.district)
+
     // ------------------------------------------------------------------ 发请求
 
     /**

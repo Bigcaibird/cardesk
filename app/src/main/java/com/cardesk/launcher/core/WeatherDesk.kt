@@ -30,6 +30,9 @@ const val WEATHER_KEY_SKY = "weather_last_sky"
 /** 缓存温度（`WeatherDesk.KEY_TEMP`）。 */
 const val WEATHER_KEY_TEMP = "weather_last_temp"
 
+/** 缓存区县（第三三〇轮，`WeatherDesk.KEY_DISTRICT`）。 */
+const val WEATHER_KEY_DISTRICT = "weather_last_district"
+
 /** 共享 prefs 文件名（与 是同一个 "cardesk"）。 */
 const val WEATHER_PREFS_NAME = "cardesk"
 
@@ -124,6 +127,31 @@ fun cleanCity(value: String?): String? {
 }
 
 /**
+ * 区县级判定（第三三〇轮）：只认「区 / 县 / 旗 / 市」结尾的地名。
+ *
+ * 「镇 / 乡 / 街道」属于乡镇级，本轮**不显示**（数据能拿到，但覆盖不稳定，
+ * 见 `tools/notes-r330.md`）；否则会把「东新街道」当成区县塞进状态栏。
+ */
+fun countyLevelName(raw: String?): String? {
+    val name = WeatherCity.normalizeDistrictName(raw) ?: return null
+    val ok = name.endsWith("区") || name.endsWith("县") ||
+        name.endsWith("旗") || name.endsWith("市")
+    return if (ok) name else null
+}
+
+/**
+ * 两个城市名是否同一个（第三三〇轮）。
+ *
+ * 反查接口给的是「杭州市」、高德给的是「杭州」，直接字符串比较会判成两个城市，
+ * 于是区县被当成「另一个城市的区县」丢掉。这里统一去掉「市/地区/盟」再比。
+ */
+fun sameCityName(a: String?, b: String?): Boolean {
+    val na = WeatherCity.normalizeCityName(a) ?: a?.trim().orEmpty()
+    val nb = WeatherCity.normalizeCityName(b) ?: b?.trim().orEmpty()
+    return na.isNotEmpty() && na == nb
+}
+
+/**
  * bigdatacloud 反查结果里挑城市字段。
  *
  * 字段顺序：**city → locality → principalSubdivision**
@@ -197,6 +225,75 @@ fun parseBigDataCloudCity(json: String): String =
 fun parseNominatimCity(json: String): String =
     JsonLite.parseObject(json)?.let { pickNominatimCity(it) } ?: ""
 
+/**
+ * 反查结果：城市 + 区县（第三三〇轮）。
+ *
+ * 两个字段都可为空 —— 区县拿不到时**照旧只显示城市**，不影响天气本身。
+ */
+data class PlaceName(val city: String = "", val district: String = "")
+
+/**
+ * bigdatacloud 反查结果里挑**区县**（第三三〇轮）。
+ *
+ * 区县在 `localityInfo.administrative` 里（按 `adminLevel` 从粗到细：
+ * 国 2 / 省 4 / 市 5 / 区县 6 / 街道 8），取最细的**区县级**条目；
+ * `locality` 作为兜底（`zh` 档位会给繁体「拱墅區」，normalize 已归一到简体后缀）。
+ */
+fun pickBigDataCloudDistrict(map: Map<String, Any?>, city: String = ""): String {
+    val info = map["localityInfo"] as? Map<String, Any?>
+    val admin = info?.get("administrative") as? List<*>
+    var best = ""
+    var bestLevel = Int.MIN_VALUE
+    for (item in admin.orEmpty()) {
+        val entry = item as? Map<String, Any?> ?: continue
+        val name = countyLevelName(JsonLite.str(entry, "name")) ?: continue
+        if (sameCityName(name, city)) continue
+        val level = JsonLite.int(entry, "adminLevel", 0)
+        if (level >= bestLevel) {
+            bestLevel = level
+            best = name
+        }
+    }
+    if (best.isNotEmpty()) return best
+    val locality = countyLevelName(JsonLite.str(map, "locality")) ?: return ""
+    return if (sameCityName(locality, city)) "" else locality
+}
+
+/**
+ * nominatim 反查结果里挑**区县**（第三三〇轮）。
+ *
+ * `zoom=14` 时区县常见落在 `city_district` / `district` / `suburb` / `county`，
+ * 按这个顺序取第一个**区县级**的值；拿不到就是空（不猜）。
+ */
+fun pickNominatimDistrict(map: Map<String, Any?>, city: String = ""): String {
+    val address = map["address"] as? Map<String, Any?> ?: return ""
+    for (key in NOMINATIM_DISTRICT_KEYS) {
+        val name = countyLevelName(JsonLite.str(address, key)) ?: continue
+        if (sameCityName(name, city)) continue
+        return name
+    }
+    return ""
+}
+
+/** nominatim 区县候选字段（[pickNominatimDistrict] 用）。 */
+private val NOMINATIM_DISTRICT_KEYS = listOf(
+    "city_district", "district", "suburb", "county", "town", "village", "municipality",
+)
+
+/** 解析 bigdatacloud 响应里的城市 + 区县（网络层用）。 */
+fun parseBigDataCloudPlace(json: String): PlaceName {
+    val root = JsonLite.parseObject(json) ?: return PlaceName()
+    val city = pickBigDataCloudCity(root)
+    return PlaceName(city, pickBigDataCloudDistrict(root, city))
+}
+
+/** 解析 nominatim 响应里的城市 + 区县（网络层用）。 */
+fun parseNominatimPlace(json: String): PlaceName {
+    val root = JsonLite.parseObject(json) ?: return PlaceName()
+    val city = pickNominatimCity(root)
+    return PlaceName(city, pickNominatimDistrict(root, city))
+}
+
 /** 温度四舍五入（`Math.round`）。 */
 fun roundTemp(raw: Double): Int = Math.round(raw).toInt()
 
@@ -210,14 +307,24 @@ fun airQualityUrl(lat: Double, lon: Double): String =
     "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=$lat&longitude=$lon" +
         "&current=us_aqi"
 
-/** bigdatacloud 反查 URL。 */
+/**
+ * bigdatacloud 反查 URL。
+ *
+ * `localityLanguage` 用 `zh-Hans`（第三三〇轮实测：`zh` 会把区县给成繁体
+ * 「拱墅區」，`zh-Hans` 才是简体「拱墅区」）。
+ */
 fun bigDataCloudUrl(lat: Double, lon: Double): String =
     "https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=$lat&longitude=$lon" +
-        "&localityLanguage=zh"
+        "&localityLanguage=zh-Hans"
 
-/** nominatim 反查 URL。 */
+/**
+ * nominatim 反查 URL。
+ *
+ * `zoom=14` = 区县级（第三三〇轮从 10 抬上来的；10 只到市级）。
+ * 拿不到区县时上层自动降级只显示城市，不会把地名弄坏。
+ */
 fun nominatimUrl(lat: Double, lon: Double): String =
-    "https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=10" +
+    "https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=14" +
         "&accept-language=zh-CN,zh&lat=$lat&lon=$lon"
 
 
@@ -340,7 +447,13 @@ class WeatherDesk(context: Context, listener: Listener) {
 
     /** 天气回调（`WeatherDesk.Listener`）。 */
     interface Listener {
-        fun onWeather(city: String, sky: String, temp: Int?)
+        /**
+         * @param city 城市名（「杭州」；为空表示还没定位到）
+         * @param district 区县名（「拱墅区」，第三三〇轮；为空表示没有区县数据）
+         * @param sky 天气文案
+         * @param temp 温度（null = 这次没有温度，上层保留旧值）
+         */
+        fun onWeather(city: String, district: String, sky: String, temp: Int?)
     }
 
     private val app: Context = context.applicationContext
@@ -382,6 +495,10 @@ class WeatherDesk(context: Context, listener: Listener) {
     /** 城市兜底用的城市名（[cityFallbackLatLon] 对应的城市）。 */
     @Volatile
     private var cityFallbackName: String? = null
+
+    /** 城市兜底用的区县名（第三三〇轮；来自高德区域广播/城市文件，可能为空）。 */
+    @Volatile
+    private var cityFallbackDistrict: String? = null
 
     /**
      * 高德位置缓存的本地副本（时间戳 → 坐标）。
@@ -436,9 +553,12 @@ class WeatherDesk(context: Context, listener: Listener) {
         if (loc == null) {
             // 没有位置：清空缓存城市，回调城市 ""、温度用缓存、天空用缓存
             //
-            sp.edit().putString(WEATHER_KEY_CITY, "").apply()
+            sp.edit()
+                .putString(WEATHER_KEY_CITY, "")
+                .putString(WEATHER_KEY_DISTRICT, "")
+                .apply()
             val sky = sp.getString(WEATHER_KEY_SKY, "") ?: ""
-            post { listener.onWeather("", sky, readCachedTemp()) }
+            post { listener.onWeather("", "", sky, readCachedTemp()) }
             // 排障关键行：把「定位为什么拿不到」一次说清 ——
             // permission grant / AppOps mode / 全局位置开关 / provider 启用情况 / uid。
             Logx.i(
@@ -605,6 +725,17 @@ class WeatherDesk(context: Context, listener: Listener) {
                         return@Thread
                     }
                 }
+                // 区县：高德广播 / 持久化 / 高德城市文件里拿（只影响显示的地名精度，
+                // 不影响坐标，所以哪怕地理编码失败也可以先存下来）。
+                cityFallbackDistrict = amapDistrict()
+                if (!cityFallbackDistrict.isNullOrBlank()) {
+                    Logx.i(
+                        LogTags.WEATHER,
+                        "城市兜底区县就绪",
+                        "city" to city,
+                        "district" to cityFallbackDistrict,
+                    )
+                }
                 val geo = geocodeCity(city)
                 if (geo == null) {
                     // 地理编码失败（车机上公网可能不通）→ **仍然试车机 SDK 的「按城市」入口**。
@@ -688,6 +819,70 @@ class WeatherDesk(context: Context, listener: Listener) {
         return null
     }
 
+    /** 已知区县名（第三三〇轮，安静版：只用已经拿到的结果）。 */
+    @Volatile
+    private var knownDistrict: String? = null
+
+    /**
+     * 拿当前区县名（第三三〇轮）。
+     *
+     * 顺序与 [amapCity] 一致：高德区域广播（实时）→ 上次持久化 → 高德城市文件。
+     * 拿不到返回 null（上层就只显示城市）。
+     */
+    private fun amapDistrict(): String? {
+        AmapCitySource.broadcastDistrict?.let {
+            Logx.i(LogTags.WEATHER, "区县来源：高德区域广播", "district" to it)
+            knownDistrict = it
+            return it
+        }
+        AmapCitySource.persistedDistrict(app)?.let {
+            Logx.i(LogTags.WEATHER, "区县来源：上次持久化的区县", "district" to it)
+            knownDistrict = it
+            return it
+        }
+        val fromFile = AmapCitySource.readDistrictFromFile(app)
+        if (!fromFile.isNullOrBlank()) {
+            Logx.i(LogTags.WEATHER, "区县来源：高德城市文件", "district" to fromFile)
+            knownDistrict = fromFile
+            return fromFile
+        }
+        return null
+    }
+
+    /**
+     * 安静版区县（第三三〇轮）。
+     *
+     * 与 [amapDistrict] 的区别：这里**会读一次高德城市文件**（只读一次，
+     * 读到后缓存在 [knownDistrict]），因为城市文件是「无 GPS 兜底」时区县的唯一来源。
+     */
+    private fun knownDistrictOrNull(): String? {
+        knownDistrict?.let { return it }
+        AmapCitySource.broadcastDistrict?.let { knownDistrict = it; return it }
+        val persisted = AmapCitySource.persistedDistrict(app)
+        if (!persisted.isNullOrBlank()) {
+            knownDistrict = persisted
+            return persisted
+        }
+        val fromFile = AmapCitySource.readDistrictFromFile(app)
+        if (!fromFile.isNullOrBlank()) {
+            knownDistrict = fromFile
+            return fromFile
+        }
+        return null
+    }
+
+    /**
+     * 高德给的区县只有在**城市对得上**时才能用（第三三〇轮）。
+     *
+     * 否则会出现「城市=上海、区县=拱墅区」这种拼接错误。
+     */
+    private fun amapDistrictFor(city: String): String {
+        val district = knownDistrictOrNull() ?: return ""
+        if (district.isEmpty()) return ""
+        val knownCity = knownCityOrNull() ?: return ""
+        return if (sameCityName(knownCity, city)) district else ""
+    }
+
     /**
      **向高德索要区域信息，并等它回话（最多 [AREA_INFO_WAIT_MS]）。
      *
@@ -735,7 +930,7 @@ class WeatherDesk(context: Context, listener: Listener) {
         val sky = sp.getString(WEATHER_KEY_SKY, "") ?: ""
         val temp = readCachedTemp() ?: return
         Logx.i(LogTags.WEATHER, "回放天气缓存", "sky" to sky, "temp" to temp)
-        post { listener.onWeather("", sky, temp) }
+        post { listener.onWeather("", "", sky, temp) }
     }
 
     /** 读取缓存温度；没有缓存（或类型不对）时返回 null（温度就「跳过」）。 */
@@ -759,7 +954,14 @@ class WeatherDesk(context: Context, listener: Listener) {
      * - 同一代次只投递一次；但若「新城市不是弱城市、旧缓存城市是弱城市」，
      *   则允许用新城市升级缓存并再投递一次（city-upgrade）。
      */
-    private fun deliver(gen: Int, city: String?, sky: String?, temp: Int?, source: String) {
+    private fun deliver(
+        gen: Int,
+        city: String?,
+        district: String?,
+        sky: String?,
+        temp: Int?,
+        source: String,
+    ) {
         if (temp == null) return
         if (gen != generation.get()) return // 陈旧代次：丢弃
 
@@ -770,17 +972,31 @@ class WeatherDesk(context: Context, listener: Listener) {
         // 也认为位置是有的 —— 否则会把 SDK 给的城市白白丢掉。
         val hasPosition = lastLocation() != null || !isWeakCity(city.orEmpty())
         val effectiveCity = if (hasPosition) city.orEmpty() else ""
+        // 区县跟着城市走：没有位置 / 城市为空时区县也置空，
+        // 免得出「（空城市） 拱墅区」这种半截地名。
+        val effectiveDistrict = if (hasPosition) countyLevelName(district).orEmpty() else ""
         val cachedCity = sp.getString(WEATHER_KEY_CITY, "") ?: ""
+        val cachedDistrict = sp.getString(WEATHER_KEY_DISTRICT, "") ?: ""
 
         val newGen = deliveredGen.get() != gen
         val cityUpgrade = !newGen && !isWeakCity(effectiveCity) && isWeakCity(cachedCity)
-        if (!newGen && !cityUpgrade) return
+        // 同一代次里区县从无到有（或变了）也补投一次，
+        // 否则要把「杭州」升级成「杭州 拱墅区」得等下一轮 30 分钟刷新。
+        val districtUpgrade = !newGen && !cityUpgrade && effectiveDistrict.isNotEmpty() &&
+            effectiveDistrict != cachedDistrict
+        if (!newGen && !cityUpgrade && !districtUpgrade) return
 
         if (newGen) deliveredGen.set(gen)
 
+        val cityChanged = newGen || cityUpgrade
         val editor = sp.edit()
         if (!isWeakCity(effectiveCity) || newGen) {
             editor.putString(WEATHER_KEY_CITY, effectiveCity)
+        }
+        // 城市一换，区县必须整条替换（哪怕是空串）：
+        // 否则会出现「上海 拱墅区」这种把上一个城市区县带过来的错。
+        if (cityChanged || effectiveDistrict.isNotEmpty()) {
+            editor.putString(WEATHER_KEY_DISTRICT, effectiveDistrict)
         }
         if (sky != null) {
             editor.putString(WEATHER_KEY_SKY, sky)
@@ -791,12 +1007,15 @@ class WeatherDesk(context: Context, listener: Listener) {
         editor.apply()
 
         val outCity = sp.getString(WEATHER_KEY_CITY, effectiveCity) ?: effectiveCity
+        val outDistrict = sp.getString(WEATHER_KEY_DISTRICT, effectiveDistrict)
+            ?: effectiveDistrict
         val outSky = sp.getString(WEATHER_KEY_SKY, sky ?: "") ?: ""
         Logx.i(
             LogTags.WEATHER,
             "天气已投递",
             "source" to source,
             "city" to outCity,
+            "district" to outDistrict,
             "sky" to outSky,
             "temp" to temp,
             "upgrade" to cityUpgrade,
@@ -804,7 +1023,7 @@ class WeatherDesk(context: Context, listener: Listener) {
         post {
             // 投递前再校验代次：期间若又发了新请求，旧结果就作废。
             if (gen != generation.get()) return@post
-            listener.onWeather(outCity, outSky, temp)
+            listener.onWeather(outCity, outDistrict, outSky, temp)
         }
     }
 
@@ -942,20 +1161,23 @@ class WeatherDesk(context: Context, listener: Listener) {
         val gen = generation.get()
         for (raw in raws) {
             var city = raw.city
-            // 城市是弱城市（空/非中文）且有位置 → 反查补一个中文城市
-            //
-            if (isWeakCity(city)) {
+            // 区县先看高德给的（不联网、最快）
+            var district = knownDistrictOrNull().orEmpty()
+            // 城市是弱城市（空/非中文）**或还没有区县**且有位置 → 反查补中文城市/区县
+            if (isWeakCity(city) || district.isEmpty()) {
                 val loc = lastLocation()
                 if (loc != null) {
-                    val resolved = reverseCityWithRetry(loc.latitude, loc.longitude)
-                    if (!isWeakCity(resolved) || city == null) city = resolved
-                }
-                // 反查也拿不到 → 用已知城市（高德给的）顶上
-                if (isWeakCity(city)) {
-                    knownCityOrNull()?.let { city = it }
+                    val place = reversePlaceWithRetry(loc.latitude, loc.longitude)
+                    if (isWeakCity(city) && !isWeakCity(place.city)) city = place.city
+                    if (place.district.isNotEmpty()) district = place.district
                 }
             }
-            deliver(gen, city, raw.sky, raw.temp, "car")
+            // 反查也拿不到 → 用已知城市（高德给的）顶上
+            if (isWeakCity(city)) {
+                knownCityOrNull()?.let { city = it }
+            }
+            if (district.isEmpty()) district = amapDistrictFor(city.orEmpty())
+            deliver(gen, city, district, raw.sky, raw.temp, "car")
         }
     }
 
@@ -1008,15 +1230,25 @@ class WeatherDesk(context: Context, listener: Listener) {
             //
             // 反查要联网，车机上公网可能不通；这时**已知城市**（高德给的）顶上，
             // 免得天气出来了城市名却是空的。
-            val reversed = reverseCityWithRetry(lat, lon)
-            val city = if (!isWeakCity(reversed)) {
-                reversed
+            val place = reversePlaceWithRetry(lat, lon)
+            val city = if (!isWeakCity(place.city)) {
+                place.city
             } else {
-                cityFallbackName ?: knownCityOrNull() ?: reversed
+                cityFallbackName ?: knownCityOrNull() ?: place.city
+            }
+            // 区县优先级（第三三〇轮）：
+            // 1. 有设备定位 → 反查得到的区县最准；
+            // 2. 无定位（坐标来自城市兜底）→ 高德给的区县（且城市要对得上）；
+            // 3. 兜底 → 已知区县。
+            val district = when {
+                loc != null && place.district.isNotEmpty() -> place.district
+                else -> amapDistrictFor(city).ifEmpty {
+                    cityFallbackDistrict.orEmpty().ifEmpty { place.district }
+                }
             }
             Logx.i(
                 LogTags.WEATHER, "网络天气使用定位",
-                "city" to city, "lat" to lat, "lon" to lon,
+                "city" to city, "district" to district, "lat" to lat, "lon" to lon,
                 "source" to if (loc != null) "device" else "city",
             )
             val now = parseCurrentWeather(http(forecastUrl(lat, lon)))
@@ -1026,7 +1258,7 @@ class WeatherDesk(context: Context, listener: Listener) {
             }
             val air = queryAirQuality(lat, lon)
             val sky = combineSky(now.sky, air)
-            deliver(generation.get(), city, sky, now.temp, "network")
+            deliver(generation.get(), city, district, sky, now.temp, "network")
         } catch (t: Throwable) {
             Logx.w(LogTags.WEATHER, "网络天气失败", t)
         }
@@ -1052,57 +1284,85 @@ class WeatherDesk(context: Context, listener: Listener) {
     }
 
     /**
-     * 城市反查：系统 Geocoder → bigdatacloud → nominatim
-     * （三级回落链）。
+     * 地名反查：系统 Geocoder → bigdatacloud → nominatim（三级回落链）。
+     *
+     * 第三三〇轮起返回值从「城市」扩成「城市 + 区县」：
+     * - **城市**取第一个强值（中文），保持原有语义不回归；
+     * - **区县**取第一个拿到的区县级值，**不看城市来自哪一级**
+     *   （系统 Geocoder 常给 `subAdminArea`=区县，但国内 AOSP 常为空，
+     *   这时继续往下走 BDC/nominatim 补区县）；
+     * - 城市和区县都拿到就提前结束，不再多发请求。
      */
-    private fun reverseCityWithRetry(lat: Double, lon: Double): String {
-        // 第一级：系统 Geocoder（`WeatherDesk.systemCity`）
-        val system = systemCity(lat, lon)
-        if (!isWeakCity(system)) return system.orEmpty()
+    private fun reversePlaceWithRetry(lat: Double, lon: Double): PlaceName {
+        var city = ""
+        var district = ""
 
-        // 第二级：bigdatacloud（`WeatherDesk.secondaryCity`）
+        // 第一级：系统 Geocoder（`WeatherDesk.systemPlace`）
+        val system = systemPlace(lat, lon)
+        if (isWeakCity(city) && !isWeakCity(system.city)) city = system.city
+        if (district.isEmpty()) district = system.district
+        if (!isWeakCity(city) && district.isNotEmpty()) return PlaceName(city, district)
+
+        // 第二级：bigdatacloud（`WeatherDesk.parseBigDataCloudPlace`）
         val secondary = try {
-            parseBigDataCloudCity(http(bigDataCloudUrl(lat, lon)))
+            parseBigDataCloudPlace(http(bigDataCloudUrl(lat, lon)))
         } catch (t: Throwable) {
             Logx.d(LogTags.WEATHER, "bigdatacloud 反查不可用", t)
-            ""
+            PlaceName()
         }
-        if (!isWeakCity(secondary)) return secondary
+        if (isWeakCity(city) && !isWeakCity(secondary.city)) city = secondary.city
+        if (district.isEmpty()) district = secondary.district
+        if (!isWeakCity(city) && district.isNotEmpty()) return PlaceName(city, district)
 
-        // 第三级：nominatim（`WeatherDesk.reverseCity`）
+        // 第三级：nominatim（`WeatherDesk.parseNominatimPlace`）
         val tertiary = try {
-            parseNominatimCity(http(nominatimUrl(lat, lon)))
+            parseNominatimPlace(http(nominatimUrl(lat, lon)))
         } catch (t: Throwable) {
             Logx.d(LogTags.WEATHER, "nominatim 反查不可用", t)
-            ""
+            PlaceName()
         }
-        if (!isWeakCity(tertiary)) return tertiary
+        if (isWeakCity(city) && !isWeakCity(tertiary.city)) city = tertiary.city
+        if (district.isEmpty()) district = tertiary.district
 
-        Logx.w(LogTags.WEATHER, "所有反查源都拿不到中文城市")
-        return secondary.ifEmpty { tertiary.ifEmpty { system.orEmpty() } }
+        if (!isWeakCity(city) || district.isNotEmpty()) {
+            Logx.i(
+                LogTags.WEATHER,
+                "地名反查结果",
+                "city" to city,
+                "district" to district,
+            )
+        } else {
+            Logx.w(LogTags.WEATHER, "所有反查源都拿不到中文地名")
+        }
+        return PlaceName(city, district)
     }
 
     /**
-     * 系统 Geocoder 反查。
+     * 系统 Geocoder 反查（城市 + 区县）。
      *
-     * 字段顺序是 **locality → subAdminArea → adminArea**
-     *
+     * 城市字段顺序沿用 **locality → subAdminArea → adminArea**（不回归）；
+     * 区县取 `subAdminArea`（Android 里这一档就是「市辖区/县」），再退 `subLocality`。
      */
-    private fun systemCity(lat: Double, lon: Double): String? {
+    private fun systemPlace(lat: Double, lon: Double): PlaceName {
         return try {
             if (!Geocoder.isPresent()) {
                 Logx.d(LogTags.WEATHER, "系统 Geocoder 不可用")
-                return null
+                return PlaceName()
             }
             @Suppress("DEPRECATION")
             val list = Geocoder(app, Locale.CHINA).getFromLocation(lat, lon, 1)
-            val address = list?.firstOrNull()
-            cleanCity(address?.locality)
-                ?: cleanCity(address?.subAdminArea)
-                ?: cleanCity(address?.adminArea)
+            val address = list?.firstOrNull() ?: return PlaceName()
+            val city = cleanCity(address.locality)
+                ?: cleanCity(address.subAdminArea)
+                ?: cleanCity(address.adminArea)
+                ?: ""
+            val district = countyLevelName(address.subAdminArea)
+                ?: countyLevelName(address.subLocality)
+                ?: ""
+            PlaceName(city, district)
         } catch (t: Throwable) {
             Logx.d(LogTags.WEATHER, "系统反查不可用", t)
-            null
+            PlaceName()
         }
     }
 

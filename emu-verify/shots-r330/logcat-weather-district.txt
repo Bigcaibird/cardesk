@@ -1,0 +1,59 @@
+11-30 23:58:13.381 15124 15124 D CarDesk/NavUI: 画中画比例读取 dual=false key=desk_primary_ratio_normal_v1 raw=0.70627064 value=0.70627064 default=0.6414
+11-30 23:58:13.384 15124 15124 I CarDesk/NavUI: 画中画内容留白 top=0 bottom=0 fullscreen=false
+11-30 23:58:13.384 15124 15124 D CarDesk/NavUI: 画中画比例读取 dual=false key=desk_primary_ratio_normal_v1 raw=0.70627064 value=0.70627064 default=0.6414
+11-30 23:58:13.384 15124 15124 D CarDesk/NavUI: 画中画分屏比例变化 ratio=0.70627064 dual=false
+11-30 23:58:14.160 15124 15124 D CarDesk/NavUI: 音乐卡宽度档位 width=534 tier=0
+11-30 23:58:14.412 15124 15124 I CarDesk/Weather: 启动天气子系统
+11-30 23:58:14.412 15124 15124 I CarDesk/Weather: 回放天气缓存 sky=晴 • 轻度污染 temp=13
+11-30 23:58:14.414 15124 15124 I CarDesk/Weather: 定位 provider 无缓存位置 provider=gnss
+11-30 23:58:14.414 15124 15124 I CarDesk/Weather: 定位 provider 无缓存位置 provider=network
+11-30 23:58:14.421 15124 15124 I CarDesk/Weather: 定位 provider 无缓存位置 provider=fused
+11-30 23:58:14.424 15124 15124 I CarDesk/Weather: 定位可用 lat=31.230000000000004 lon=121.47299833333334 ageMs=906 accuracy=20.0
+11-30 23:58:14.448 15124 15177 I CarDesk/Weather: 定位 provider 无缓存位置 provider=gnss
+11-30 23:58:14.448 15124 15177 I CarDesk/Weather: 定位 provider 无缓存位置 provider=network
+11-30 23:58:14.448 15124 15177 I CarDesk/Weather: 定位 provider 无缓存位置 provider=fused
+11-30 23:58:14.448 15124 15177 I CarDesk/Weather: 定位可用 lat=31.230000000000004 lon=121.47299833333334 ageMs=938 accuracy=20.0
+11-30 23:58:14.478 15124 15177 I CarDesk/Weather: 车机天气 SDK 方法清单 class=com.ecarx.sdk.weather.WeatherAPI methods=createWeatherAPI(Context):WeatherAPI equals(Object):boolean get(Context):WeatherAPI getClass():Class getReversionInt():int getVersion():String getVersionInt():int getWeatherByCityId(int,IWeatherAPICallback):void getWeatherByLocation(double,double,IWeatherAPICallback):void hashCode():int init(Context,Callback):void notify():void notifyAll():void release():void setLogEnable(boolean):void setLogImpl(ILog):void setLogLevel(int):void toString():String wait():void wait(long):void wait(long,int):void
+11-30 23:58:14.480 15124 15177 I CarDesk/Weather: 车机天气请求已发出 lat=31.230000000000004 lon=121.47299833333334 args=3 source=device
+11-30 23:58:14.486 15124 15124 I CarDesk/NavUI: 启动导航引导数据源 registered=true action=AUTONAVI_STANDARD_BROADCAST_SEND
+11-30 23:58:14.486 15124 15124 I CarDesk/NavUI: 请求高德引导数据 targets=com.autonavi.amapauto
+11-30 23:58:14.503 15124 15124 D CarDesk/NavUI: 刷新画中画 pkg= pkg2= dual=false
+11-30 23:58:14.503 15124 15124 D CarDesk/NavUI: 画中画清空（原本没有承载应用） role=主画
+11-30 23:58:14.503 15124 15124 D CarDesk/NavUI: 画中画清空（原本没有承载应用） role=副画
+11-30 23:58:14.542 15124 15124 I CarDesk/Weather: 天气更新 city= district= sky=晴 • 轻度污染 temp=13
+11-30 23:58:14.572 15124 15124 I CarDesk/NavUI: 丢弃无效的导航引导数据 keyType=12205 icon=-1 seg=-1 keys=EXTRA_GEOLOCATION,KEY_TYPE
+11-30 23:59:40.796 15124 15124 D CarDesk/NavUI: 丢弃无效的导航引导数据（重复） keyType=12205 icon=-1 seg=-1
+11-30 23:59:41.800 15124 15124 D CarDesk/NavUI: 丢弃无效的导航引导数据（重复） keyType=12205 icon=-1 seg=-1
+11-30 23:59:42.766 15124 15124 D CarDesk/NavUI: 丢弃无效的导航引导数据（重复） keyType=12205 icon=-1 seg=-1
+11-30 23:59:43.388 15124 15124 D CarDesk/NavUI: 高德导航状态（未变化） state=40
+11-30 23:59:43.794 15124 15124 D CarDesk/NavUI: 丢弃无效的导航引导数据（重复） keyType=12205 icon=-1 seg=-1
+11-30 23:59:44.839 15124 15124 I CarDesk/NavUI: 丢弃无效的导航引导数据 keyType=12205 icon=-1 seg=-1 keys=EXTRA_GEOLOCATION,KEY_TYPE
+11-30 23:59:45.769 15124 15124 D CarDesk/NavUI: 丢弃无效的导航引导数据（重复） keyType=12205 icon=-1 seg=-1
+11-30 23:59:46.802 15124 15124 D CarDesk/NavUI: 丢弃无效的导航引导数据（重复） keyType=12205 icon=-1 seg=-1
+11-30 23:59:47.788 15124 15124 D CarDesk/NavUI: 丢弃无效的导航引导数据（重复） keyType=12205 icon=-1 seg=-1
+11-30 23:59:48.782 15124 15124 D CarDesk/NavUI: 丢弃无效的导航引导数据（重复） keyType=12205 icon=-1 seg=-1
+11-30 23:59:49.799 15124 15124 D CarDesk/NavUI: 丢弃无效的导航引导数据（重复） keyType=12205 icon=-1 seg=-1
+11-30 23:59:50.783 15124 15124 D CarDesk/NavUI: 丢弃无效的导航引导数据（重复） keyType=12205 icon=-1 seg=-1
+11-30 23:59:51.811 15124 15124 D CarDesk/NavUI: 丢弃无效的导航引导数据（重复） keyType=12205 icon=-1 seg=-1
+11-30 23:59:52.789 15124 15124 D CarDesk/NavUI: 丢弃无效的导航引导数据（重复） keyType=12205 icon=-1 seg=-1
+11-30 23:59:53.361 15124 15124 D CarDesk/NavUI: 高德导航状态（未变化） state=40
+11-30 23:59:53.797 15124 15124 D CarDesk/NavUI: 丢弃无效的导航引导数据（重复） keyType=12205 icon=-1 seg=-1
+11-30 23:59:54.809 15124 15124 D CarDesk/NavUI: 丢弃无效的导航引导数据（重复） keyType=12205 icon=-1 seg=-1
+11-30 23:59:55.791 15124 15124 D CarDesk/NavUI: 丢弃无效的导航引导数据（重复） keyType=12205 icon=-1 seg=-1
+11-30 23:59:56.796 15124 15124 D CarDesk/NavUI: 丢弃无效的导航引导数据（重复） keyType=12205 icon=-1 seg=-1
+11-30 23:59:57.806 15124 15124 D CarDesk/NavUI: 丢弃无效的导航引导数据（重复） keyType=12205 icon=-1 seg=-1
+11-30 23:59:58.961 15124 15124 D CarDesk/NavUI: 丢弃无效的导航引导数据（重复） keyType=12205 icon=-1 seg=-1
+11-30 23:59:59.870 15124 15124 D CarDesk/NavUI: 丢弃无效的导航引导数据（重复） keyType=12205 icon=-1 seg=-1
+12-01 00:00:00.854 15124 15124 D CarDesk/NavUI: 丢弃无效的导航引导数据（重复） keyType=12205 icon=-1 seg=-1
+12-01 00:00:01.820 15124 15124 D CarDesk/NavUI: 丢弃无效的导航引导数据（重复） keyType=12205 icon=-1 seg=-1
+12-01 00:00:02.832 15124 15124 D CarDesk/NavUI: 丢弃无效的导航引导数据（重复） keyType=12205 icon=-1 seg=-1
+12-01 00:00:03.403 15124 15124 D CarDesk/NavUI: 高德导航状态（未变化） state=40
+12-01 00:00:03.831 15124 15124 D CarDesk/NavUI: 丢弃无效的导航引导数据（重复） keyType=12205 icon=-1 seg=-1
+12-01 00:00:04.889 15124 15124 D CarDesk/NavUI: 丢弃无效的导航引导数据（重复） keyType=12205 icon=-1 seg=-1
+12-01 00:00:05.854 15124 15124 D CarDesk/NavUI: 丢弃无效的导航引导数据（重复） keyType=12205 icon=-1 seg=-1
+12-01 00:00:06.829 15124 15124 D CarDesk/NavUI: 丢弃无效的导航引导数据（重复） keyType=12205 icon=-1 seg=-1
+12-01 00:00:07.833 15124 15124 D CarDesk/NavUI: 丢弃无效的导航引导数据（重复） keyType=12205 icon=-1 seg=-1
+12-01 00:00:08.904 15124 15124 D CarDesk/NavUI: 丢弃无效的导航引导数据（重复） keyType=12205 icon=-1 seg=-1
+12-01 00:00:09.872 15124 15124 D CarDesk/NavUI: 丢弃无效的导航引导数据（重复） keyType=12205 icon=-1 seg=-1
+12-01 00:00:10.879 15124 15124 D CarDesk/NavUI: 丢弃无效的导航引导数据（重复） keyType=12205 icon=-1 seg=-1
+12-01 00:00:11.990 15124 15124 D CarDesk/NavUI: 丢弃无效的导航引导数据（重复） keyType=12205 icon=-1 seg=-1

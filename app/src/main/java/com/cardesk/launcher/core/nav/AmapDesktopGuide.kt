@@ -347,10 +347,14 @@ class AmapDesktopGuide(context: Context, private val listener: Listener) {
         }
         // 写进内存 + 落盘（高德只在收到车机区域信息时广播一次，错过就没了）
         AmapCitySource.recordArea(area)
+        // 区县（第三三〇轮）：以前这行日志只打 city/province/areaCode，
+        // 排障时看不出「广播里到底有没有区县」，所以单独打出来。
+        val district = AmapAreaInfo.pickDistrict(area)
         Logx.i(
             LogTags.NAV_UI,
             "收到高德区域信息",
             "city" to city,
+            "district" to (district ?: ""),
             "province" to (area?.province ?: ""),
             "areaCode" to (area?.areaCode ?: ""),
             "keyType" to intent.getIntExtra(EXTRA_KEY_TYPE, -1),

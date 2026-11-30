@@ -608,11 +608,17 @@ object Diagnostics {
                 .append(com.cardesk.launcher.core.AmapCitySource.readCityFromFile(app) ?: "(读不到)").append('\n')
             sb.append("高德区域广播城市: ")
                 .append(com.cardesk.launcher.core.AmapCitySource.broadcastCity ?: "(本进程还没收到)").append('\n')
+            // 区县（第三三〇轮）：只到市级时，先看这一行有没有值。
+            sb.append("高德区域广播区县: ")
+                .append(com.cardesk.launcher.core.AmapCitySource.broadcastDistrict ?: "(本进程还没收到)").append('\n')
+            sb.append("高德城市文件区县: ")
+                .append(com.cardesk.launcher.core.AmapCitySource.readDistrictFromFile(app) ?: "(读不到)").append('\n')
             val wprefs = com.cardesk.launcher.core.Prefs(app)
             sb.append("持久化城市: ")
                 .append(wprefs.weatherCity.ifBlank { "(空)" })
                 .append(" 省份=").append(wprefs.weatherProvince.ifBlank { "-" })
-                .append(" 区划码=").append(wprefs.weatherAreaCode.ifBlank { "-" }).append('\n')
+                .append(" 区划码=").append(wprefs.weatherAreaCode.ifBlank { "-" })
+                .append(" 区县=").append(wprefs.weatherDistrict.ifBlank { "-" }).append('\n')
             val fixLat = wprefs.weatherFixLat
             val fixLon = wprefs.weatherFixLon
             sb.append("持久化坐标: ")
@@ -624,6 +630,7 @@ object Diagnostics {
             sb.append("天气缓存 城市: ").append(wsp.getString("weather_last_city", "") ?: "").append('\n')
             sb.append("天气缓存 天气: ").append(wsp.getString("weather_last_sky", "") ?: "").append('\n')
             sb.append("天气缓存 温度: ").append(wsp.getInt("weather_last_temp", Integer.MIN_VALUE)).append('\n')
+            sb.append("天气缓存 区县: ").append(wsp.getString("weather_last_district", "") ?: "").append('\n')
         }.onFailure { sb.append("天气状态读取失败: ").append(it.message).append('\n') }
 
         // 车机定位/天气能力探测（第三十一轮新增）：

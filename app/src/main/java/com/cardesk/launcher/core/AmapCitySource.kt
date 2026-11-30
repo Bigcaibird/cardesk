@@ -98,6 +98,15 @@ object AmapCitySource {
     var broadcastArea: AmapAreaInfo.Area? = null
 
     /**
+     * 最近一次从高德区域广播拿到的**区县名**（第三三〇轮）。
+     *
+     * 广播里一直带着 `DISTRICT_NAME`（实测「拱墅区」），以前只取了市名，
+     * 于是显示层永远只到市级。
+     */
+    @Volatile
+    var broadcastDistrict: String? = null
+
+    /**
      * 记下一次区域信息：写进内存 + **落盘**。
      *
      * 落盘的原因：高德只在收到车机区域信息时广播一次，
@@ -113,6 +122,11 @@ object AmapCitySource {
         prefs.weatherCity = city
         if (!area.province.isNullOrEmpty()) prefs.weatherProvince = area.province.orEmpty()
         if (!area.areaCode.isNullOrEmpty()) prefs.weatherAreaCode = area.areaCode.orEmpty()
+        val district = AmapAreaInfo.pickDistrict(area)
+        if (!district.isNullOrEmpty()) {
+            broadcastDistrict = district
+            prefs.weatherDistrict = district
+        }
     }
 
     /**
@@ -154,6 +168,14 @@ object AmapCitySource {
     }
 
     /**
+     * 读出**持久化**的区县名（第三三〇轮；上次拿到的，重启后仍在）。
+     */
+    fun persistedDistrict(context: Context): String? {
+        val district = Prefs(context).weatherDistrict.trim()
+        return district.ifEmpty { null }
+    }
+
+    /**
      * 读高德写的城市文件 → 规范化城市名。
      *
      * 读不到（没装高德 / 高德没跑过 / 不是 system 身份）返回 null。
@@ -174,6 +196,21 @@ object AmapCitySource {
                 )
                 return city
             }
+        }
+        return null
+    }
+
+    /**
+     * 读高德写的城市文件 → 区县名（第三三〇轮）。
+     *
+     * 同一份「省-市-区」文件第三段就是区县；读不到返回 null。
+     */
+    fun readDistrictFromFile(context: Context): String? {
+        val pkg = findAmapPackage(context) ?: return null
+        for (name in listOf(FILE_CITY, FILE_CITY_OLD)) {
+            val text = readAmapFile(context, pkg, name) ?: continue
+            val district = WeatherCity.pickDistrictFromAmapFile(text)
+            if (!district.isNullOrBlank()) return district
         }
         return null
     }

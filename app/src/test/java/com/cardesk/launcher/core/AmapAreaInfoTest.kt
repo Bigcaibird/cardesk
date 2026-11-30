@@ -98,4 +98,22 @@ class AmapAreaInfoTest {
             AmapAreaInfo.pickCity(AmapAreaInfo.Area(province = null, city = "香港特别行政区", district = null, areaCode = null)),
         )
     }
+
+    // ---------------------------------------------------------------- 区县（第三三〇轮）
+
+    @Test
+    fun pickDistrict_normalizesDistrictAndRejectsMissing() {
+        assertEquals(
+            "拱墅区",
+            AmapAreaInfo.pickDistrict(
+                AmapAreaInfo.Area(province = "浙江省", city = "杭州市", district = "拱墅区", areaCode = "330105"),
+            ),
+        )
+        assertNull(
+            AmapAreaInfo.pickDistrict(
+                AmapAreaInfo.Area(province = "浙江省", city = "杭州市", district = null, areaCode = "330100"),
+            ),
+        )
+        assertNull(AmapAreaInfo.pickDistrict(null))
+    }
 }

@@ -641,6 +641,8 @@ class LauncherView(context: Context) : FrameLayout(context) {
      */
     private var weatherDesk: com.cardesk.launcher.core.WeatherDesk? = null
     private var weatherCity = ""
+    /** 区县名（第三三〇轮；为空 = 只有市级，按老样子只显示城市）。 */
+    private var weatherDistrict = ""
     private var weatherSky = ""
     private var weatherTemp: Int? = null
 
@@ -1082,11 +1084,24 @@ class LauncherView(context: Context) : FrameLayout(context) {
             weatherDesk = com.cardesk.launcher.core.WeatherDesk(
                 context.applicationContext,
                 object : com.cardesk.launcher.core.WeatherDesk.Listener {
-                    override fun onWeather(city: String, sky: String, temp: Int?) {
+                    override fun onWeather(
+                        city: String,
+                        district: String,
+                        sky: String,
+                        temp: Int?,
+                    ) {
                         weatherCity = city
+                        weatherDistrict = district
                         weatherSky = sky
                         weatherTemp = temp
-                        Logx.i(LogTags.WEATHER, "天气更新", "city" to city, "sky" to sky, "temp" to temp)
+                        Logx.i(
+                            LogTags.WEATHER,
+                            "天气更新",
+                            "city" to city,
+                            "district" to district,
+                            "sky" to sky,
+                            "temp" to temp,
+                        )
                         refresh()
                     }
                 },
@@ -6636,13 +6651,19 @@ fun toggleCam360() {
         )
         // 天气卡
         scenePage.weatherCity = weatherCity
+        scenePage.weatherDistrict = weatherDistrict
         scenePage.weatherSky = weatherSky
         scenePage.weatherTemp = weatherTemp
         // 状态栏中置的「位置 + 天气」（第四轮新增）：
         // 城市优先用天气链路的实时值，没有就回落到定位链路落盘的城市（`weather_fix_city`）；
         // 温度没有天气数据时用车外温度兜底（与场景页天气卡同一口径）。
         statusBar.setLocationWeather(
-            location = weatherCity.ifBlank { prefs.weatherCity },
+            // 地名显示「杭州 拱墅区」（第三三〇轮）：区县有就带上，
+            // 状态栏宽度 320px 装得下 6~7 个汉字。
+            location = com.cardesk.launcher.core.WeatherCity.displayPlaceName(
+                weatherCity.ifBlank { prefs.weatherCity },
+                weatherDistrict.ifBlank { prefs.weatherDistrict },
+            ),
             sky = weatherSky,
             temp = weatherTemp ?: info.ambientTemp.takeIf { !it.isNaN() }?.toInt(),
         )
