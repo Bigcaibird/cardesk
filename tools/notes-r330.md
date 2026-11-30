@@ -139,4 +139,10 @@ nominatim county+suburb / 同名跳过、两个反查 URL 的 `zh-Hans` 与 `zoo
   此时靠高德广播/城市文件补（补不到就还是只显示城市）。
 - 天气数值精度没有变化：Open-Meteo 格距 7.8 km，区县名只解决「显示与兜底坐标」，
   不解决「数值更细」。
-- 本轮改动已随「第三百三十轮」提交进 git；发布走 `tools/release.sh`（2.0.10-preview / 4371）。
+- 本轮改动已随「第三百三十轮」提交进 git；已出开发版 **2.0.10-preview（4371）**：
+  `dist/CarDesk-platform-ecarx-cardesk-4371-preview.apk`，SHA-256
+  `7167f26d313d42ce296bf0d8a4f042b0249e1a4cbd468b21d0973b9492eec9b5`，
+  已上传 R2 开发通道（`cardesk/preview/`）并推送交流反馈群。
+- 顺手修了 `tools/release.sh` 的一个既有小 bug：`$info）、$CHANNEL）` 这类
+  「变量名紧贴全角括号」的写法在 `set -u` 下会被当成变量名的一部分
+  （报 `info<乱码>: unbound variable`），统一改成 `${var}）`。
