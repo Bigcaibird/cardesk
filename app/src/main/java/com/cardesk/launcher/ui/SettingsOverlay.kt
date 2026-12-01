@@ -672,8 +672,14 @@ class SettingsOverlay(
         //
         // 设计稿：页标题 28px 粗体，左边距 30、字形顶在面板内 y≈33；
         // 关闭是右上角一个 56×56 的白色圆角方块 + 「×」，不是文字「关闭」胶囊。
-        pageTitle = Ui.text(context, "桌面设置", TITLE_SIZE, pal.text, bold = true)
-        contentPanel.addView(pageTitle, abs(CONTENT_PAD, 22, contentW - CONTENT_PAD * 2 - 72, 40))
+        // 页标题与右上角的关闭方块**同一中心线**：关闭块是 56 高、top 24，
+        // 标题原来是个 40 高的框、top 22 —— 加上 28px 字自身基线偏上，
+        // 实测标题墨迹中心比「×」高 16px，看着像标题飘在表头上方。
+        // 现在标题框与关闭块同高同位，并由 gravity 真正垂直居中。
+        pageTitle = Ui.text(context, "桌面设置", TITLE_SIZE, pal.text, bold = true).apply {
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        contentPanel.addView(pageTitle, abs(CONTENT_PAD, 24, contentW - CONTENT_PAD * 2 - 72, 56))
 
         val close = Ui.text(context, "×", 30f, pal.text).apply {
             gravity = Gravity.CENTER
@@ -1076,6 +1082,26 @@ class SettingsOverlay(
         hostCol.addView(holder, LinearLayout.LayoutParams(-1, height))
         hairline()
     }
+
+    /**
+     * 行内左侧的行标题（默认设置 / 桌面卡片 / 系统诊断 / 媒体源 四处共用）。
+     *
+     * ## 为什么必须自己设 `gravity = CENTER_VERTICAL`
+     *
+     * 这些标题是直接 `addView` 进 `FrameLayout` 行容器的，参数写的是
+     * `FrameLayout.LayoutParams(-2, -1, Gravity.START or Gravity.CENTER_VERTICAL)`。
+     * 高度 `-1` 是 **MATCH_PARENT** —— 视图已经铺满整行，父容器的
+     * `CENTER_VERTICAL` 对它就完全不起作用；而 [Ui.text] 没有设 gravity，
+     * 默认是 `TOP|START`，于是字被画在**行顶**：
+     * 比居中位置高 `(行高 - 字高) / 2`，在 128 高的行里就是 40px 上下，
+     * 看上去贴着上一行的分割线。
+     *
+     * 用户反馈的「设置界面部分文字未上下居中，个别文字越线」就是这几处
+     * （`默认设置` 的两条、`桌面卡片` 的六张卡、`系统诊断` 的系统能力、
+     * `媒体源` 的每一行）—— 它们原来都是贴顶的。
+     */
+    private fun rowTitleText(s: CharSequence, size: Float, color: Int, bold: Boolean = false): TextView =
+        Ui.text(context, s, size, color, bold).apply { gravity = Gravity.CENTER_VERTICAL }
 
     /**
      * 一行「标签 + 右侧取值」（紧凑档，[KV_ROW_H]）。
@@ -3921,7 +3947,7 @@ class SettingsOverlay(
     ) {
         val holder = FrameLayout(context)
         holder.addView(
-            Ui.text(context, title, ROW_TITLE, pal.text, bold = true),
+            rowTitleText(title, ROW_TITLE, pal.text, bold = true),
             FrameLayout.LayoutParams(-2, -1, Gravity.START or Gravity.CENTER_VERTICAL),
         )
         val right = LinearLayout(context).apply {
@@ -5285,6 +5311,18 @@ class SettingsOverlay(
 
         quickAppsBody()
 
+        section("按键音效")
+        // 用户反馈「Dock 栏按钮点击没有声音」：音效由 DockBarView 自绘按钮命中后自行播放，
+        // 开关只负责关掉它。打开时立刻放一下，让人当场听见「就是这个声音」。
+        switchRow(
+            "Dock 按键点击音效",
+            prefs.flag(com.cardesk.launcher.ui.shell.DockClickSound.KEY_ENABLED, true),
+        ) { on ->
+            prefs.setFlag(com.cardesk.launcher.ui.shell.DockClickSound.KEY_ENABLED, on)
+            logSetting(com.cardesk.launcher.ui.shell.DockClickSound.KEY_ENABLED, "Dock 按键点击音效", !on, on)
+            if (on) com.cardesk.launcher.ui.shell.DockClickSound.play(context)
+        }
+
         section("外观")
         chipRow(
             "Dock 样式",
@@ -5612,16 +5650,20 @@ class SettingsOverlay(
     private fun nativeSettingRow(title: String, buttonText: String, primary: Boolean, onClick: () -> Unit) {
         val holder = FrameLayout(context)
         holder.addView(
-            Ui.text(context, title, ROW_TITLE, pal.text),
+            rowTitleText(title, ROW_TITLE, pal.text),
             FrameLayout.LayoutParams(-2, -1, Gravity.START or Gravity.CENTER_VERTICAL),
         )
         val btn = makeButton(buttonText, primary = primary, danger = false, full = false)
         btn.setOnClickListener { onClick() }
         holder.addView(
             btn,
-            FrameLayout.LayoutParams(-2, S22_BTN_H, Gravity.END or Gravity.CENTER_VERTICAL).also {
-                // 按钮间距测试逐个查 bottomMargin。
-                it.bottomMargin = 12
+            // 高度只到 [S22_BTN_H]（不铺满行），父容器的 CENTER_VERTICAL 才是真的居中。
+            // 上下各留 12：只给底边距的话，居中会被往上顶 6px，和左边标签的基线差一截
+            // （`SettingsDropdownTest` 又要求按钮底边距 > 0，所以不能干脆去掉）；
+            // 上下对称就等于没偏心，同时还留住了「按钮别贴着下一行」的间距。
+            FrameLayout.LayoutParams(-2, S22_BTN_H, Gravity.END or Gravity.CENTER_VERTICAL).apply {
+                topMargin = 12
+                bottomMargin = 12
             },
         )
         hostCol.addView(holder, LinearLayout.LayoutParams(-1, S22_ROW_H))
@@ -5667,7 +5709,7 @@ class SettingsOverlay(
             // 画板 s23：能力状态右侧是**胶囊**（绿「可用」/ 灰「不可用」），不是一行彩色文字。
             val capRow = FrameLayout(context)
             capRow.addView(
-                Ui.text(context, cap.label, ROW_TITLE, pal.text),
+                rowTitleText(cap.label, ROW_TITLE, pal.text),
                 FrameLayout.LayoutParams(-2, -1, Gravity.START or Gravity.CENTER_VERTICAL),
             )
             capRow.addView(
@@ -5809,7 +5851,7 @@ class SettingsOverlay(
             }
             val holder = FrameLayout(context)
             holder.addView(
-                Ui.text(context, src.label, ROW_TITLE, pal.text),
+                rowTitleText(src.label, ROW_TITLE, pal.text),
                 FrameLayout.LayoutParams(-2, -1, Gravity.START or Gravity.CENTER_VERTICAL),
             )
             // 画板 s05 每行右侧**只有**状态胶囊（已安装 / 未安装 / 兜底来源），

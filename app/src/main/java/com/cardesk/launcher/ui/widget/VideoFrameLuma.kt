@@ -202,24 +202,45 @@ object VideoFrameLuma {
         }
     }
 
-    /** 把 `ImageReader` 的 `YUV_420_888` 转为等比缩放后的彩色 `ARGB_8888` 略缩图（BT.601）。 */
+    /**
+     * 把 `ImageReader` 里最新一帧的 `YUV_420_888` 转成彩色缩略图。
+     *
+     * ## 为什么改成「拼 NV21 再交给平台转」
+     *
+     * 这一版之前这里是**手写 BT.601 逐像素转 RGB**：按 `rowStride` / `pixelStride`
+     * 自己定位 Y/U/V 字节，再用 `(298c + 409v + 128) shr 8` 算 RGB。逻辑没错，但有两个
+     * 车机上会真的踩到的坑（用户反馈「动态桌面预览图花屏」）：
+     *
+     * 1. **色度下标越界后被静默夹住**。硬件解码器的输出缓冲常带行填充/尾部对齐，
+     *    `plane.buffer.limit()` 比 `rowStride * 行数` 小的时候，下标被
+     *    `coerceIn(0, limit - 1)` 压到最后一个字节 —— 右下角整片取到同一个色度值，
+     *    画面就成了一条条色块/彩虹（花屏），而且不报错，看起来「解码成功了」。
+     * 2. **只按有限范围（-16 / -128）换算**，全范围（full range）的片源会过饱和；
+     *    再叠加上第 1 条的夹取，颜色就更离谱。
+     *
+     * 现在改成：**按行把 Y/U/V 拷进一个规范的 NV21 缓冲**（真按 `rowStride` 逐行拷，
+     * 越界就补 0，不再静默夹下标），再交给平台的 `YuvImage` → JPEG → `BitmapFactory`
+     * 用 `inSampleSize` 缩到目标尺寸。转换公式、色彩范围（YuvImage 会按 `MediaFormat`
+     * 的 color-range 处理）都由平台负责，我们只管搬运，杜绝「自己算错颜色」。
+     *
+     * 一帧 1080p 走 JPEG 大约十几毫秒，只在**导入视频 / 进设置页**时算一次，可接受。
+     */
+    @Suppress("DEPRECATION")
     private fun readColorImage(reader: ImageReader, maxW: Int, maxH: Int): Bitmap? {
-        var image: android.media.Image? = null
         val deadline = SystemClock.uptimeMillis() + 200L
+        var picked: android.media.Image? = null
         while (SystemClock.uptimeMillis() < deadline) {
-            image = reader.acquireLatestImage()
-            if (image != null) break
+            picked = runCatching { reader.acquireNextImage() }.getOrNull()
+            if (picked != null) break
             SystemClock.sleep(5L)
         }
-        if (image == null) return null
+        val image = picked ?: return null
         try {
+            if (image.planes.size < 3) return null
             val crop = image.cropRect
             val srcW = crop.width().takeIf { it > 0 } ?: image.width
             val srcH = crop.height().takeIf { it > 0 } ?: image.height
-            if (srcW <= 0 || srcH <= 0 || image.planes.size < 3) return null
-            val scale = minOf(maxW.toFloat() / srcW, maxH.toFloat() / srcH, 1f)
-            val w = (srcW * scale).toInt().coerceAtLeast(1)
-            val h = (srcH * scale).toInt().coerceAtLeast(1)
+            if (srcW <= 0 || srcH <= 0 || (srcW and 1) != 0 || (srcH and 1) != 0) return null
 
             val yPlane = image.planes[0]
             val uPlane = image.planes[1]
@@ -228,44 +249,65 @@ object VideoFrameLuma {
             val uBuf = uPlane.buffer
             val vBuf = vPlane.buffer
             val yRow = yPlane.rowStride
-            val yPix = yPlane.pixelStride
             val uRow = uPlane.rowStride
-            val uPix = uPlane.pixelStride
             val vRow = vPlane.rowStride
+            val yPix = yPlane.pixelStride
+            val uPix = uPlane.pixelStride
             val vPix = vPlane.pixelStride
-            val yLimit = yBuf.limit()
-            val uLimit = uBuf.limit()
-            val vLimit = vBuf.limit()
+            if (yRow <= 0 || uRow <= 0 || vRow <= 0 || yPix <= 0) return null
+
             val left = crop.left.coerceAtLeast(0)
             val top = crop.top.coerceAtLeast(0)
-            val maxX = image.width - 1
-            val maxY = image.height - 1
-
-            val pixels = IntArray(w * h)
-            for (y in 0 until h) {
-                val sy = (top + (y.toLong() * srcH / h).toInt()).coerceIn(0, maxY)
-                val cy = sy shr 1
-                val yBase = sy * yRow
-                val uBase = cy * uRow
-                val vBase = cy * vRow
-                val outRow = y * w
-                for (x in 0 until w) {
-                    val sx = (left + (x.toLong() * srcW / w).toInt()).coerceIn(0, maxX)
-                    val cx = sx shr 1
-                    val yIdx = (yBase + sx * yPix).coerceIn(0, yLimit - 1)
-                    val uIdx = (uBase + cx * uPix).coerceIn(0, uLimit - 1)
-                    val vIdx = (vBase + cx * vPix).coerceIn(0, vLimit - 1)
-                    val yv = (yBuf.get(yIdx).toInt() and 0xFF) - 16
-                    val c = if (yv < 0) 0 else yv
-                    val uv = (uBuf.get(uIdx).toInt() and 0xFF) - 128
-                    val vv = (vBuf.get(vIdx).toInt() and 0xFF) - 128
-                    val r = ((298 * c + 409 * vv + 128) shr 8).coerceIn(0, 255)
-                    val g = ((298 * c - 100 * uv - 208 * vv + 128) shr 8).coerceIn(0, 255)
-                    val b = ((298 * c + 516 * uv + 128) shr 8).coerceIn(0, 255)
-                    pixels[outRow + x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            // NV21 = Y 全平面 + 交错的 VU（V 在前）。U/V 半分辨率，各占 2 字节/像素。
+            val nv21 = ByteArray(srcW * srcH + srcW * (srcH / 2))
+            val yLimit = yBuf.limit()
+            for (y in 0 until srcH) {
+                var src = (top + y) * yRow + left * yPix
+                var dst = y * srcW
+                for (x in 0 until srcW) {
+                    nv21[dst++] = if (src in 0 until yLimit) yBuf.get(src) else 0
+                    src += yPix
                 }
             }
-            return Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
+            val uLimit = uBuf.limit()
+            val vLimit = vBuf.limit()
+            val chromaRows = srcH / 2
+            val chromaCols = srcW / 2
+            var dst = srcW * srcH
+            for (cy in 0 until chromaRows) {
+                var uSrc = (top / 2 + cy) * uRow + (left / 2) * uPix
+                var vSrc = (top / 2 + cy) * vRow + (left / 2) * vPix
+                for (cx in 0 until chromaCols) {
+                    nv21[dst++] = if (vSrc in 0 until vLimit) vBuf.get(vSrc) else 0
+                    nv21[dst++] = if (uSrc in 0 until uLimit) uBuf.get(uSrc) else 0
+                    uSrc += uPix
+                    vSrc += vPix
+                }
+            }
+
+            val yuv = android.graphics.YuvImage(nv21, ImageFormat.NV21, srcW, srcH, null)
+            val jpeg = java.io.ByteArrayOutputStream()
+            // 直接按目标尺寸压缩：YuvImage 自己会做色彩范围转换，比我们自己算准。
+            yuv.compressToJpeg(android.graphics.Rect(0, 0, srcW, srcH), 92, jpeg)
+            val bytes = jpeg.toByteArray()
+            if (bytes.isEmpty()) return null
+            val scale = minOf(maxW.toFloat() / srcW, maxH.toFloat() / srcH, 1f)
+            val inSample = if (scale >= 0.5f) 1 else 2
+            val opts = android.graphics.BitmapFactory.Options().apply {
+                inSampleSize = inSample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val decoded = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                ?: return null
+            // 再精修一次到目标尺寸（inSampleSize 只能整倍数，剩下的交给 createScaledBitmap）。
+            val tw = (decoded.width * scale).toInt().coerceAtLeast(1)
+            val th = (decoded.height * scale).toInt().coerceAtLeast(1)
+            if (tw == decoded.width && th == decoded.height) return decoded
+            val scaled = Bitmap.createScaledBitmap(decoded, tw, th, true)
+            if (scaled !== decoded) decoded.recycle()
+            return scaled
+        } catch (t: Throwable) {
+            return null
         } finally {
             runCatching { image.close() }
         }
