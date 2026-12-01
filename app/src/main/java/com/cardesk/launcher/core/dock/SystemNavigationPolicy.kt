@@ -182,6 +182,14 @@ object SystemNavigationPolicy {
             preserveForeignImmersiveFull,
             statusIncludeMode,
         )
+        // 第331轮：policy_control 已经是目标值且已记录过 applied 时跳过重复写入，
+        // 避免每次 onResume 都触发系统窗口策略重算。
+        if (samePolicy(current, value) &&
+            prefs.getBoolean(KEY_APPLIED_SAVED, false) &&
+            samePolicy(prefs.getString(KEY_APPLIED, null), value)
+        ) {
+            return true
+        }
         val ok = SystemOps.applyPolicyControl(context, value)
         if (ok) {
             prefs.edit()

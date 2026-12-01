@@ -1404,6 +1404,11 @@ class DockBarView(context: Context) : View(context) {
         val y = event.y
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                // 第331轮：新事件流开始前先清掉可能残留的上一轮手势状态，防止异常丢 UP/CANCEL 后卡死。
+                endPress()
+                cancelPendingLongPress()
+                resetSwipe()
+                longPressFired = false
                 // 第五十六轮：Dock 落在**系统导航栏的触摸区**上（系统 Dock 画在更下层）。
                 // 按下就先把事件流锁在这一层，别让根视图的边缘手势把它抢走 ——
                 // 抢走的话，一次点击会被当成「从边缘滑入」，把系统自带 Dock 唤出来。
@@ -1413,7 +1418,6 @@ class DockBarView(context: Context) : View(context) {
                     hit["play"]?.contains(x, y) == true -> "play"
                     else -> hit.keys.firstOrNull { hit[it]?.contains(x, y) == true }
                 }
-                longPressFired = false
                 if (key == null) return true
                 startPress(key)
                 // 第326轮：滑动切歌的布防范围从「整卡」扩到**整块音乐控件**——
@@ -1618,6 +1622,7 @@ class DockBarView(context: Context) : View(context) {
                 endPress()
                 cancelPendingLongPress()
                 resetSwipe()
+                longPressFired = false
                 return true
             }
         }

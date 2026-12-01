@@ -4048,7 +4048,7 @@ class ScenePage(context: Context) : View(context) {
             val raw = i.tires.getOrNull(k)?.takeIf { !it.isNaN() && it > 0f }
             val bar = raw?.let { it / 100f }
             val abnormal = bar != null && (bar < 2.0f || bar > 2.8f)
-            val value = if (bar == null) "--" else String.format(java.util.Locale.US, "%.1f", bar)
+            val value = if (bar == null) "--" else String.format(java.util.Locale.US, "%.2f", bar)
             val (edge, cy, dirSide) = wheelSlots[k]
 
             text.textAlign = Paint.Align.LEFT
@@ -4410,7 +4410,7 @@ class ScenePage(context: Context) : View(context) {
             val raw = i.tires.getOrNull(k)?.takeIf { !it.isNaN() && it > 0f }
             val bar = raw?.let { it / 100f }
             val abnormal = bar != null && (bar < 2.0f || bar > 2.8f)
-            val value = if (bar == null) "--" else String.format(java.util.Locale.US, "%.1f", bar)
+            val value = if (bar == null) "--" else String.format(java.util.Locale.US, "%.2f", bar)
             val (edge, cy, dir) = anchors[k]
 
             text.textAlign = Paint.Align.LEFT
@@ -4507,7 +4507,7 @@ class ScenePage(context: Context) : View(context) {
             val bad = raw == null
             val bar = raw?.let { it / 100f } ?: Float.NaN
             val abnormal = !bad && (bar < 2.0f || bar > 2.8f)
-            val value = if (bad) "--" else String.format(java.util.Locale.US, "%.1f", bar)
+            val value = if (bad) "--" else String.format(java.util.Locale.US, "%.2f", bar)
 
             items.add(Item(value, abnormal, px, py))
         }

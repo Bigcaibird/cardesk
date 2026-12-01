@@ -277,7 +277,7 @@ class HomePage(context: Context, private val pal: Palette) : FrameLayout(context
                 }
                 for (i in tireValues.indices) {
                     val t = info.tires.getOrNull(i) ?: Float.NaN
-                    tireValues[i]?.text = if (t.isNaN()) "--" else String.format("%.1f", t)
+                    tireValues[i]?.text = if (t.isNaN()) "--" else String.format(java.util.Locale.US, "%.2f", t)
                 }
                 sourceLabel.text = "数据来源：${info.source}"
             }

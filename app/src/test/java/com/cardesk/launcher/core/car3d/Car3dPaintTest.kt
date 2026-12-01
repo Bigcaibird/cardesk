@@ -222,6 +222,42 @@ class Car3dPaintTest {
     }
 
     @Test
+    fun `车体实心外接框命中缓存且随槽位平移`() {
+        val host = FrameLayout(context)
+        val scene = Car3dPainter.Scene(host)
+        scene.setPose(context, "lynk01", pose(), rich = false)
+
+        val w = 251
+        val h = 448
+        val rect = RectF(0f, 0f, w.toFloat(), h.toFloat())
+        val c1 = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        assertTrue(scene.paint(Canvas(c1), context, Car3dAssets.VIEW_TOP, rect))
+        val first = scene.lastCarBounds
+        assertNotNull("画了车模就必须有车体边界（胎压胶囊要用）", first)
+        assertTrue("车体边界不能是空的", first!!.width() > 0f && first.height() > 0f)
+        assertTrue(
+            "车体边界必须落在绘制槽位里，实际=$first",
+            first.left >= -1f && first.top >= -1f && first.right <= w + 1f && first.bottom <= h + 1f,
+        )
+
+        // 同一张位图再画一次：走缓存，结果必须与首帧**完全一样**，画面也必须逐像素一致。
+        val c2 = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        scene.paint(Canvas(c2), context, Car3dAssets.VIEW_TOP, rect)
+        assertEquals("缓存命中的车体边界必须与首帧一致", first, scene.lastCarBounds)
+        assertEquals("两次绘制必须逐像素一致", 0.0, diffRatio(c1, c2), 0.0)
+
+        // 同一张图换个槽位（平移）：边界跟着平移，说明缓存的是**位图像素框**而不是画布坐标。
+        val shifted = RectF(100f, 50f, 100f + w, 50f + h)
+        val c3 = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        scene.paint(Canvas(c3), context, Car3dAssets.VIEW_TOP, shifted)
+        val moved = scene.lastCarBounds
+        assertNotNull(moved)
+        assertEquals("槽位右移 100px，左边也要右移 100px", first.left + 100f, moved!!.left, 0.5f)
+        assertEquals("槽位下移 50px，上边也要下移 50px", first.top + 50f, moved.top, 0.5f)
+        assertEquals("宽度不随平移变化", first.width(), moved.width(), 0.5f)
+    }
+
+    @Test
     fun `弹窗那张 CarTopStatusView 能出图`() {
         val view = CarTopStatusView(context).apply {
             carModel = "01"
