@@ -1,16 +1,16 @@
 {
   "schema": 1,
   "channel": "preview",
-  "version": "2.0.11-preview",
-  "versionCode": 4372,
-  "tag": "v2.0.11-preview",
-  "name": "CarDesk 4372 / 2.0.11-preview（开发版）",
-  "notes": "Cardesk 交流反馈群：170220182\n\n1. 修复开启方控后方向盘无法控制车机自带爱趣听的问题（自带音源活跃时主动让出原车 MediaCenter 控制权并防切歌空窗误抢占）\n2. Dock 栏所有按键去除胶囊底板、只保留图标，并新增自定义增删按键与控件（删除后剩余项均匀间隔铺满整条 Dock）\n3. 设置页「Dock 与导航栏 → 外观」新增「Dock 样式（经典玻璃 / 通透极简）」切换项，通透极简模式采用顶部羽化渐入的高斯模糊毛玻璃底板\n4. 首页中央大字歌词新增「行间距（50%–200%）」自定义设置项，桌面与设置预览实时联动\n5. 导航页歌词显示由 3 行扩展为 5 行窗口（上2/上1/当前句/下1/下2）\n6. 优化 3D 车模主线程绘制性能、触摸自愈与胎压两位小数显示",
-  "publishedAt": "2026-12-01T14:31:26Z",
+  "version": "2.0.12-preview",
+  "versionCode": 4373,
+  "tag": "v2.0.12-preview",
+  "name": "CarDesk 4373 / 2.0.12-preview（开发版）",
+  "notes": "Cardesk 交流反馈群：170220182\n\n1. 按功能与区域拆分透明度调节：桌面卡片透明度不再联动影响 Dock、空调弹窗、应用抽屉、悬浮窗与设置面板；\n2. 设置 → Dock 与导航栏新增「Dock 透明度」（支持经典玻璃与通透极简样式，桌面与全局 Dock 实时生效）；\n3. 设置 → 布局与显示新增「弹窗与浮层」页，独立调节空调弹窗、应用抽屉、最近任务与悬浮窗、设置与通用弹窗透明度，并支持一键恢复默认。",
+  "publishedAt": "2026-12-01T15:36:48Z",
   "apk": {
-    "name": "CarDesk-platform-ecarx-cardesk-4372-preview.apk",
-    "url": "cardesk/preview/CarDesk-platform-ecarx-cardesk-4372-preview.apk",
-    "size": 2417104,
-    "sha256": "a8f6d830d535deb817dcedd2f892045fb6b7236c1287f250d7c6bc002f7069f8"
+    "name": "CarDesk-platform-ecarx-cardesk-4373-preview.apk",
+    "url": "cardesk/preview/CarDesk-platform-ecarx-cardesk-4373-preview.apk",
+    "size": 2420600,
+    "sha256": "41f228606898aed8c6cbf0131baa3e8dbf10c8a5a50718802354882d9980320f"
   }
 }
