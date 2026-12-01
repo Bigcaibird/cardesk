@@ -1383,28 +1383,22 @@ class NavPage(context: Context, private val pal: Palette) : FrameLayout(context)
             absIn(COMBINED_META_X, COMBINED_ARTIST_TOP, -1, COMBINED_ARTIST_H, pad),
         )
 
-        // —— 歌词：居中三行（上一句 / 当前句带擦除高亮 / 下一句）——
-        //
-        // 是 5 句窗口（的 {2,2}）
-        // 第四十九轮按设计板 `s02-nav` 收敛成**三行**（与首页 `drawCenterLyric` 同款版式）：
-        // 上一句 27px 弱色 / 当前句 38px 粗体 + 擦除高亮 / 下一句 27px 弱色。
-        // 数据源仍来自 5 句窗口（[refreshLyricWindow] 里按 slot 取），
-        // 只显示离当前句最近的 3 句 —— 功能不丢，版面与设计板一致。
+        // —— 歌词：居中五行（上 2 / 上 1 / 当前句带擦除高亮 / 下 1 / 下 2）——
         val lyricSpacer = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
         }
         lyricTexts = ArrayList(LYRIC_SLOTS.size)
-        for (slot in LYRIC_SLOTS) {
+        for ((i, slot) in LYRIC_SLOTS.withIndex()) {
             val isCurrent = slot == 0
-            // 设计板 s02：当前句主文字 / 下1 次文字 / 下2 弱文字
+            // 颜色层级：当前句主文字 / 上1与下1次文字 / 上2与下2弱文字
             val color = when {
                 isCurrent -> cardPal.text
-                slot == 1 -> cardPal.textDim
+                slot == -1 || slot == 1 -> cardPal.textDim
                 else -> cardWeakText
             }
             // 自绘控件：当前句开擦除高亮，其余句纯色
-            // 三种模式都支持**跑马灯**（超宽时整句水平滚动，不再被 `ellipsize` 截断）。
+            // 支持跑马灯（超宽时整句水平滚动，不再被 `ellipsize` 截断）。
             val tv = com.cardesk.launcher.ui.widget.WipeLyricTextView(context).apply {
                 textSizePx = if (isCurrent) LYRIC_SIZE_CURRENT else LYRIC_SIZE_OTHER
                 bold = isCurrent
@@ -1418,12 +1412,11 @@ class NavPage(context: Context, private val pal: Palette) : FrameLayout(context)
             lyricTexts.add(tv)
             lyricSpacer.addView(
                 tv,
-                // 设计板 s02：当前句 38px（行高 50）/ 下1 27px（行高 33，距上 26）/ 下2 27px（行高 33，距上 18）
                 LinearLayout.LayoutParams(-1, if (isCurrent) LYRIC_LINE_H_CURRENT else LYRIC_LINE_H_OTHER).apply {
-                    topMargin = when (slot) {
-                        1 -> LYRIC_GAP_1
-                        2 -> LYRIC_GAP_2
-                        else -> 0
+                    topMargin = when {
+                        i == 0 -> 0
+                        slot == 0 || slot == 1 -> LYRIC_GAP_1
+                        else -> LYRIC_GAP_2
                     }
                 },
             )
@@ -2374,7 +2367,7 @@ class NavPage(context: Context, private val pal: Palette) : FrameLayout(context)
         const val COMBINED_ARTIST_H = 22
 
         /** 组合卡：歌词块顶部。 */
-        const val COMBINED_LYRIC_TOP = 318
+        const val COMBINED_LYRIC_TOP = 296
 
         /**
          * 组合卡：进度条顶部 + 轨道高。
@@ -2457,12 +2450,10 @@ class NavPage(context: Context, private val pal: Palette) : FrameLayout(context)
         const val EMPTY_LABEL_MAX_W = 460
 
         /**
-         * 组合卡歌词显示的三个 slot（**当前句 / 下 1 / 下 2**）。
-         *
-         * 第五十轮按设计板 `s02-nav` 改：当句在最上面（38px 粗体 + 擦除高亮），
-         * 下面依次是下 1（27px 次文字）与下 2（27px 弱文字）。
+         * 组合卡歌词显示的五个 slot（**上 2 / 上 1 / 当前句 / 下 1 / 下 2**）。
+         * 当前句居中（38px 粗体 + 擦除高亮），上下各两句（27px 次/弱文字）。
          */
-        val LYRIC_SLOTS = intArrayOf(0, 1, 2)
+        val LYRIC_SLOTS = intArrayOf(-2, -1, 0, 1, 2)
 
         /** 组合卡：当前句歌词字号（设计 px）。 */
         const val LYRIC_SIZE_CURRENT = 38f
@@ -2476,15 +2467,15 @@ class NavPage(context: Context, private val pal: Palette) : FrameLayout(context)
         /** 组合卡：非当前句行高（设计 px，27 × 1.2）。 */
         const val LYRIC_LINE_H_OTHER = 33
 
-        /** 组合卡：下 1 句与当前句之间的间距（设计 px）。 */
-        const val LYRIC_GAP_1 = 26
+        /** 组合卡：当前句与相邻句（上 1 / 下 1）之间的间距（设计 px）。 */
+        const val LYRIC_GAP_1 = 22
 
-        /** 组合卡：下 2 句与下 1 句之间的间距（设计 px）。 */
-        const val LYRIC_GAP_2 = 18
+        /** 组合卡：外侧句（上 2 / 下 2）与内侧句之间的间距（设计 px）。 */
+        const val LYRIC_GAP_2 = 16
 
-        /** 组合卡：歌词块总高（设计 px）。 */
-        const val LYRIC_BLOCK_H = LYRIC_LINE_H_CURRENT + LYRIC_GAP_1 + LYRIC_LINE_H_OTHER +
-            LYRIC_GAP_2 + LYRIC_LINE_H_OTHER
+        /** 组合卡：5 行歌词块总高（设计 px，258px，居中落在 y=296..554）。 */
+        const val LYRIC_BLOCK_H = LYRIC_LINE_H_OTHER * 4 + LYRIC_LINE_H_CURRENT +
+            LYRIC_GAP_1 * 2 + LYRIC_GAP_2 * 2
 
         /**
          * 导航页内容顶部留白 —— **状态栏显示**时（设计 px）。

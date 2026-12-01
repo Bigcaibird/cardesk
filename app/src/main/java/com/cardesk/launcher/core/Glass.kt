@@ -161,6 +161,59 @@ object Glass {
     }
 
     /**
+     * 顶部羽化渐入的高斯模糊雾面底板（用于通透极简 Dock 栏）：
+     * - 顶部边缘 0% 透明自然融入壁纸（无硬分割线），向下渐入 100% 高斯模糊壁纸；
+     * - 再叠一层柔和的半透明雾面渐变，保证图标在任意壁纸下清晰可读。
+     */
+    fun featheredBlur(
+        canvas: Canvas,
+        rect: RectF,
+        offsetX: Float = 0f,
+        offsetY: Float = 0f,
+    ) {
+        val bmp = backdrop
+        if (bmp != null && !bmp.isRecycled && bmp.width > 0 && bmp.height > 0) {
+            if (bmp !== cachedShaderBmp || cachedShader == null) {
+                cachedShaderBmp = bmp
+                cachedShader = android.graphics.BitmapShader(
+                    bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP,
+                )
+            }
+            shaderMatrix.setScale(Design.W / bmp.width.toFloat(), Design.H / bmp.height.toFloat())
+            if (offsetX != 0f || offsetY != 0f) shaderMatrix.postTranslate(-offsetX, -offsetY)
+            cachedShader?.let { blurShader ->
+                blurShader.setLocalMatrix(shaderMatrix)
+                val mask = LinearGradient(
+                    rect.left, rect.top, rect.left, rect.bottom,
+                    intArrayOf(0x00000000, 0xCC000000.toInt(), 0xFF000000.toInt()),
+                    floatArrayOf(0f, 0.35f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+                bitmapPaint.shader = android.graphics.ComposeShader(
+                    blurShader,
+                    mask,
+                    android.graphics.PorterDuff.Mode.DST_IN,
+                )
+                canvas.drawRect(rect, bitmapPaint)
+                bitmapPaint.shader = null
+            }
+        }
+        val tintColors = if (Skin.isNight) {
+            intArrayOf(0x000E121A, 0x520E121A, 0x8C0E121A.toInt())
+        } else {
+            intArrayOf(0x00FFFFFF, 0x38FFFFFF, 0x66F5F2FA)
+        }
+        fillPaint.shader = LinearGradient(
+            rect.left, rect.top, rect.left, rect.bottom,
+            tintColors,
+            floatArrayOf(0f, 0.35f, 1f),
+            Shader.TileMode.CLAMP,
+        )
+        canvas.drawRect(rect, fillPaint)
+        fillPaint.shader = null
+    }
+
+    /**
      * 只画柔阴影（`0 8 24 / 10%` 的近似）。
      *
      * `setShadowLayer` 在硬件加速画布上对**形状**不生效（只对文字生效），

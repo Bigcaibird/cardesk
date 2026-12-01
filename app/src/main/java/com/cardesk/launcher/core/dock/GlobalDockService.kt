@@ -750,7 +750,12 @@ class GlobalDockService : Service() {
             ensureFullGeometry()
             collapsed = false
             view.visibility = View.VISIBLE
-            applyRootBackground(null, OPAQUE_BAR_COLOR)
+            val transparentOnHome = homeForeground &&
+                runCatching { prefs.dockStyle == Prefs.DOCK_STYLE_MINIMAL }.getOrDefault(false)
+            applyRootBackground(
+                null,
+                if (transparentOnHome) android.graphics.Color.TRANSPARENT else OPAQUE_BAR_COLOR,
+            )
             activeBarView?.visibility = View.VISIBLE
         } else {
             // 隐藏只改可见性、**不动几何**：此刻窗口可能还是收起态那条 24px 窄条，

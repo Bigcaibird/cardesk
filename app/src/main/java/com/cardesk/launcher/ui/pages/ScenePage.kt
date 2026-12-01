@@ -542,6 +542,15 @@ class ScenePage(context: Context) : View(context) {
             invalidate()
         }
 
+    /** 首页中央大字歌词的**行间距倍数**（0.5 ~ 2.0，1 = 默认行距，由 `Prefs.sceneLyricLineGapPct` 控制）。 */
+    var lyricLineGapScale: Float = 1f
+        set(value) {
+            val next = value.coerceIn(0.5f, 2.0f)
+            if (field == next) return
+            field = next
+            invalidate()
+        }
+
     /**
      * 一次性刷入歌词窗口（**上一句 / 当前句 / 下一句**）。
      *
@@ -1334,9 +1343,9 @@ class ScenePage(context: Context) : View(context) {
         val k = lyricScale
         // 每行字号：按布局给的**档位**取（远 / 近 / 当前）。
         val sizes = FloatArray(rows) { lyricSizeOf(layout.sizeTiers[it]) * k }
-        // 行距：基础行距 × 布局的行距倍数 × 用户的缩放。
+        // 行距：基础行距 × 布局的行距倍数 × 用户的字号缩放 × 用户的行间距倍数。
         // KTV 式两行是「分开的两块」，倍数大于 1（见 LyricLayout.gapScale）。
-        val gap = LYRIC_GAP_MAIN * layout.gapScale * k
+        val gap = LYRIC_GAP_MAIN * layout.gapScale * k * lyricLineGapScale
         // 每行颜色：越靠近当前行越亮。
         val colors = IntArray(rows) { lyricColorOf(layout.sizeTiers[it]) }
 
@@ -1365,7 +1374,14 @@ class ScenePage(context: Context) : View(context) {
         // 基线规则走**共用**的排版（跟设置页里的预览条同一份）——
         // 两边各写一套的话，预览跟实际画出来的东西会对不上。
         val base = if (anchors != null) {
-            com.cardesk.launcher.core.media.LyricBlockLayout.anchoredBaselines(anchors)
+            val ab = com.cardesk.launcher.core.media.LyricBlockLayout.anchoredBaselines(anchors)
+            if (ab.size > 1 && lyricLineGapScale != 1f) {
+                val anchor0 = ab[0]
+                for (i in 1 until ab.size) {
+                    ab[i] = anchor0 + (ab[i] - anchor0) * lyricLineGapScale
+                }
+            }
+            ab
         } else {
             val b = com.cardesk.launcher.core.media.LyricBlockLayout.baselines(
                 asc,

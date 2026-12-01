@@ -318,6 +318,17 @@ class DockBarView(context: Context) : View(context) {
      */
     private var cornerRadius: Float = 0f
 
+    /** Dock 外观样式（0 = 经典玻璃，1 = 通透极简渐变无边框）。 */
+    private var dockStyle: Int = runCatching { Prefs(context).dockStyle }.getOrDefault(Prefs.DOCK_STYLE_CLASSIC)
+
+    private val minimalStyle: Boolean get() = dockStyle == Prefs.DOCK_STYLE_MINIMAL
+
+    /** 仅用于单测或外部同步设置 Dock 样式。 */
+    fun applyStyle(style: Int) {
+        dockStyle = style.coerceIn(Prefs.DOCK_STYLE_CLASSIC, Prefs.DOCK_STYLE_MINIMAL)
+        invalidate()
+    }
+
     /** 当前 Dock 按钮与控件的显示顺序（16 项，从 Prefs.dockOrder 加载）。 */
     private var itemOrder: List<String> = runCatching { Prefs(context).dockOrder }.getOrDefault(DockOrder.DEFAULT)
     private var lastSlots: List<DockOrder.Slot> = emptyList()
@@ -402,6 +413,7 @@ class DockBarView(context: Context) : View(context) {
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         cornerRadius = runCatching { Prefs(context).dockCornerRadius.toFloat() }.getOrDefault(0f)
+        dockStyle = runCatching { Prefs(context).dockStyle }.getOrDefault(Prefs.DOCK_STYLE_CLASSIC)
         itemOrder = runCatching { Prefs(context).dockOrder }.getOrDefault(DockOrder.DEFAULT)
         live.add(java.lang.ref.WeakReference(this))
         invalidate()
@@ -525,6 +537,11 @@ class DockBarView(context: Context) : View(context) {
     private fun dockGlassOffsetY(): Float = (com.cardesk.launcher.core.Design.H - height).coerceAtLeast(0f)
 
     private fun drawBackdrop(canvas: Canvas, w: Float, h: Float) {
+        if (minimalStyle) {
+            // 通透极简样式：顶部羽化渐入的高斯模糊毛玻璃 + 柔和雾面渐变，无硬分割线。
+            Glass.featheredBlur(canvas, RectF(0f, 0f, w, h), offsetY = dockGlassOffsetY())
+            return
+        }
         val radius = cornerRadius.coerceIn(0f, minOf(h, w) / 2f)
         val rect = RectF(0f, 0f, w, h)
         val oy = dockGlassOffsetY()
@@ -1957,14 +1974,15 @@ class DockBarView(context: Context) : View(context) {
             }
         }
 
-        /** 设置页改完圆角后调用：重新读偏好 + 重绘所有实例（同时刷新槽位条与全局 Dock 宿主圆角）。 */
+        /** 设置页改完圆角或样式后调用：重新读偏好 + 重绘所有实例（同时刷新槽位条与全局 Dock 宿主圆角）。 */
         fun refreshAll(context: Context) {
-            val radius = runCatching {
-                Prefs(context.applicationContext).dockCornerRadius.toFloat()
-            }.getOrDefault(0f)
+            val prefs = Prefs(context.applicationContext)
+            val radius = runCatching { prefs.dockCornerRadius.toFloat() }.getOrDefault(0f)
+            val style = runCatching { prefs.dockStyle }.getOrDefault(Prefs.DOCK_STYLE_CLASSIC)
             for (ref in live) {
                 val v = ref.get() ?: continue
                 v.cornerRadius = radius
+                v.dockStyle = style
                 v.invalidate()
             }
             NavSlotBarView.refreshAll(context)

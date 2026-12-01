@@ -4563,6 +4563,7 @@ fun toggleCam360() {
         overlay.onSceneLyricChanged = {
             scenePage.showCenterLyric = prefs.sceneLyricEnabled && !slotBarShowsLyric()
             scenePage.lyricScale = prefs.sceneLyricScalePct / 100f
+            scenePage.lyricLineGapScale = prefs.sceneLyricLineGapPct / 100f
             scenePage.lyricLayout = com.cardesk.launcher.core.media.LyricLayout.fromKey(prefs.sceneLyricLayout)
             scenePage.invalidate()
         }
@@ -6778,6 +6779,7 @@ fun toggleCam360() {
         // 第114轮：首页中央大字歌词的**整体缩放**跟着设置走
         // （设置页滑杆 → `prefs.sceneLyricScalePct` → 这里 → 场景页）。
         scenePage.lyricScale = prefs.sceneLyricScalePct / 100f
+        scenePage.lyricLineGapScale = prefs.sceneLyricLineGapPct / 100f
         // 第117轮：布局同理（设置页「歌词布局」→ `prefs.sceneLyricLayout` → 场景页）。
         scenePage.lyricLayout = com.cardesk.launcher.core.media.LyricLayout.fromKey(prefs.sceneLyricLayout)
         // 首页中央大字歌词：受「显示首页大字歌词」开关控制，且导航栏歌词槽开启时自动让位（同一首歌只显示一处）。
