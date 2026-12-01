@@ -181,4 +181,69 @@ class CardStyleSettingsTest {
         shadowOf(Looper.getMainLooper()).idle()
         assertEquals("颜色要回到跟随主题（0）", 0, prefs.cardColor)
     }
+
+    @Test
+    fun Dock页与弹窗浮层页独立调节各区域透明度() {
+        val a = activity()
+        val prefs = Prefs(a.applicationContext)
+        prefs.cardOpacity = 100
+        prefs.dockOpacity = 100
+        prefs.climateOpacity = 100
+        prefs.drawerOpacity = 100
+        prefs.floatOpacity = 100
+        prefs.dialogOpacity = 100
+
+        val overlay = SettingsOverlay(a, prefs, Palettes.night)
+        var dockChanged = 0
+        var overlayChanged = 0
+        overlay.onDockStyleChange = { dockChanged++ }
+        overlay.onOverlayOpacityChange = { overlayChanged++ }
+
+        // 1) Dock 页：第 0 个滑块是 Dock 圆角，第 1 个滑块是 Dock 透明度（0..100，步长 5）
+        overlay.showPageKey("dock")
+        shadowOf(Looper.getMainLooper()).idle()
+        val dockBars = findAll(overlay, SeekBar::class.java)
+        assertEquals("Dock 页应该有 2 个滑块（圆角 / 透明度）", 2, dockBars.size)
+        userSeek(dockBars[1], 10) // 10 * 5 = 50%
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("Dock 透明度要落盘", 50, prefs.dockOpacity)
+        assertEquals("改 Dock 透明度不能动卡片透明度", 100, prefs.cardOpacity)
+        assertTrue("要通知 Dock 刷新", dockChanged > 0)
+
+        // 2) 弹窗与浮层页：4 个独立滑块（空调 / 应用抽屉 / 最近任务与悬浮窗 / 设置与通用弹窗）
+        overlay.showPageKey("overlays")
+        shadowOf(Looper.getMainLooper()).idle()
+        val ovBars = findAll(overlay, SeekBar::class.java)
+        assertEquals("弹窗与浮层页应该有 4 个透明度滑块", 4, ovBars.size)
+        userSeek(ovBars[0], 12) // 60%
+        userSeek(ovBars[1], 14) // 70%
+        userSeek(ovBars[2], 16) // 80%
+        userSeek(ovBars[3], 18) // 90%
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(60, prefs.climateOpacity)
+        assertEquals(70, prefs.drawerOpacity)
+        assertEquals(80, prefs.floatOpacity)
+        assertEquals(90, prefs.dialogOpacity)
+        assertEquals("改浮层透明度不能动卡片透明度", 100, prefs.cardOpacity)
+        assertTrue("要通知浮层刷新", overlayChanged >= 4)
+
+        // 3) 桌面应用卡片透明度 = 30% 时，Dock 与设置弹窗 token 不受影响
+        val root = a.window.decorView
+        root.measure(
+            View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+        )
+        root.layout(0, 0, 1920, 1080)
+        shadowOf(Looper.getMainLooper()).idle()
+        val launcher = findLauncher(root)!!
+        prefs.cardOpacity = 30
+        prefs.dockOpacity = 100
+        prefs.dialogOpacity = 100
+        call(launcher, "applyCardStyle")
+        shadowOf(Looper.getMainLooper()).idle()
+
+        val basePal = if (Skin.isNight) Palettes.night else Palettes.day
+        assertEquals("卡片透明度改到 30% 时，Dock 背板 alpha 应保持 100%", basePal.dock, Skin.NAV_BG)
+        assertEquals("卡片透明度改到 30% 时，弹窗表面 alpha 应保持 100%", basePal.surface, Skin.dialogSurface)
+    }
 }

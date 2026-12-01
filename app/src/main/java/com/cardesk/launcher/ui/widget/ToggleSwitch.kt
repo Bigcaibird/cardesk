@@ -46,7 +46,7 @@ class ToggleSwitch(context: Context) : View(context) {
 
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = 1.5f
-        paint.color = if (on) Skin.surfaceStrong else if (Skin.isNight) Skin.surfaceStrong else Skin.surfaceStrong
+        paint.color = if (on) Skin.dialogSurfaceStrong else Skin.dialogSurfaceStrong
         canvas.drawRoundRect(rect, h / 2f, h / 2f, paint)
 
         paint.style = Paint.Style.FILL

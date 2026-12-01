@@ -216,7 +216,7 @@ class ColorPickerDialog(
             setText(String.format("#%06X", picked and 0xFFFFFF))
             setTextColor(pal.textDim)
             setTextSize(TypedValue.COMPLEX_UNIT_PX, 24f)
-            background = Ui.round(Skin.surfaceSoft, 18f, 1f, Skin.NAV_STROKE)
+            background = Ui.round(pal.surfaceSoft, 18f, 1f, Skin.NAV_STROKE)
             setPadding(20, 0, 20, 0)
             gravity = Gravity.CENTER_VERTICAL
             isSingleLine = true

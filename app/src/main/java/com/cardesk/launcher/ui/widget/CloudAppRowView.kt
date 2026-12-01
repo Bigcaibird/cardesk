@@ -40,7 +40,7 @@ object CloudAppRowView {
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = Skin.flat(Shape.INNER)
+            background = Skin.flat(Shape.INNER, fill = Skin.dialogSurface)
             setPadding(18, 16, 18, 16)
         }
 
@@ -99,7 +99,7 @@ object CloudAppRowView {
         ).apply {
             gravity = Gravity.CENTER
             background = if (installed) {
-                Ui.round(Skin.surfaceSoft, Shape.PILL, 1f, Skin.NAV_STROKE)
+                Ui.round(Skin.dialogSurfaceSoft, Shape.PILL, 1f, Skin.NAV_STROKE)
             } else {
                 Ui.round(pal.accent, Shape.PILL)
             }

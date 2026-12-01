@@ -433,7 +433,7 @@ class FloatWindowLayer(
         }
         val root = FrameLayout(context).apply {
             // 「浮屿」：浮窗卡片 = 纯扁平面 + 1px 描边，圆角 28。
-            background = Ui.round(Skin.surface, com.cardesk.launcher.core.Shape.CARD, 1f, Skin.NAV_STROKE)
+            background = Ui.round(pal.surface, com.cardesk.launcher.core.Shape.CARD, 1f, Skin.NAV_STROKE)
             isClickable = true
             clipToOutline = true
             layoutParams = LayoutParams(MediaFloatCard.CARD_W, MediaFloatCard.CARD_H)
@@ -540,7 +540,7 @@ class FloatWindowLayer(
     private fun buildWindow(pkg: String, appLabel: String, avatar: Drawable?): WindowBox {
         val root = FrameLayout(context).apply {
             // 第四十九轮「浮屿」：浮窗卡片 = 纯扁平面 + 1px 描边，圆角 28。
-            background = Ui.round(Skin.surface, com.cardesk.launcher.core.Shape.CARD, 1f, Skin.NAV_STROKE)
+            background = Ui.round(pal.surface, com.cardesk.launcher.core.Shape.CARD, 1f, Skin.NAV_STROKE)
             isClickable = true
             clipToOutline = true
             // 按压反馈：点根视图是「全屏化 / 还原」，是这个窗口上最重的操作，
@@ -576,7 +576,7 @@ class FloatWindowLayer(
         // 最小化按钮（item_float_window 的 fwMin）
         val min = Ui.text(context, "—", 22f, pal.textDim).apply {
             gravity = Gravity.CENTER
-            background = Ui.round(Skin.CHIP_FILL, com.cardesk.launcher.core.Shape.PILL, 1f, Skin.CHIP_STROKE)
+            background = Ui.round(pal.surfaceSoft, com.cardesk.launcher.core.Shape.PILL, 1f, Skin.CHIP_STROKE)
             setPadding(18, 10, 18, 10)
             pressFeedback()
         }
@@ -584,7 +584,7 @@ class FloatWindowLayer(
 
         val close = Ui.text(context, "✕", 22f, pal.textDim).apply {
             gravity = Gravity.CENTER
-            background = Ui.round(Skin.CHIP_FILL, com.cardesk.launcher.core.Shape.PILL, 1f, Skin.CHIP_STROKE)
+            background = Ui.round(pal.surfaceSoft, com.cardesk.launcher.core.Shape.PILL, 1f, Skin.CHIP_STROKE)
             setPadding(18, 10, 18, 10)
             pressFeedback()
         }

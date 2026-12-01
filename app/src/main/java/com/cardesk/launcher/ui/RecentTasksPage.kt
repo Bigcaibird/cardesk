@@ -73,7 +73,7 @@ class RecentTasksPage(
         addView(scrim, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
         val panel = FrameLayout(context).apply {
-            background = Skin.flat(Shape.CARD)
+            background = Skin.flat(Shape.CARD, fill = pal.surface)
             isClickable = true
             setOnClickListener { }
         }
@@ -190,7 +190,7 @@ class RecentTasksPage(
         val cell = FrameLayout(context)
         val box = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = Skin.flat(Shape.CARD, strong = true)
+            background = Skin.flat(Shape.CARD, strong = true, fill = pal.surfaceStrong)
             setPadding(18, 16, 18, 14)
             isClickable = true
             pressFeedback()
@@ -206,7 +206,7 @@ class RecentTasksPage(
         }
         val icon = ImageView(context).apply {
             setImageDrawable(app.icon)
-            background = Skin.solid(Skin.surfaceSoft, 16f)
+            background = Skin.solid(pal.surfaceSoft, 16f)
         }
         head.addView(icon, LinearLayout.LayoutParams(ICON, ICON))
         val texts = LinearLayout(context).apply {
@@ -320,7 +320,7 @@ class RecentTasksPage(
             gravity = Gravity.CENTER
             setPadding(20, 8, 20, 8)
             background = if (active) Skin.solid(Skin.ACCENT, Shape.PILL) else
-                Ui.round(Skin.CHIP_FILL, Shape.PILL, 1f, Skin.CHIP_STROKE)
+                Ui.round(pal.surfaceSoft, Shape.PILL, 1f, Skin.CHIP_STROKE)
             isClickable = true
             pressFeedback()
             setOnClickListener { onClick() }

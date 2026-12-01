@@ -156,7 +156,7 @@ class SceneQuickControlsDialog(
         slots.forEachIndexed { index, id ->
             val def = SceneQuickControls.defOf(id) ?: return@forEachIndexed
             val row = FrameLayout(context).apply {
-                background = Ui.round(Skin.surfaceSoft, 18f, 1f, Skin.NAV_STROKE)
+                background = Ui.round(pal.surfaceSoft, 18f, 1f, Skin.NAV_STROKE)
 
                 val badge = Ui.text(context, "${index + 1}", 19f, pal.accentInk, bold = true).apply {
                     gravity = Gravity.CENTER
@@ -279,7 +279,7 @@ class SceneQuickControlsDialog(
     }
 
     private fun buildCatalogTile(def: SceneQuickControls.ControlDef, selected: Boolean): FrameLayout {
-        val bgColor = if (selected) pal.accentSoft else Skin.surfaceSoft
+        val bgColor = if (selected) pal.accentSoft else pal.surfaceSoft
         val strokeColor = if (selected) pal.accent else Skin.NAV_STROKE
         return FrameLayout(context).apply {
             background = Ui.round(bgColor, 16f, if (selected) 2f else 1f, strokeColor)
@@ -305,7 +305,7 @@ class SceneQuickControlsDialog(
             )
 
             val badgeText = if (selected) "已添加" else "+ 添加"
-            val badgeBg = if (selected) pal.accent else Skin.surfaceStrong
+            val badgeBg = if (selected) pal.accent else pal.surfaceStrong
             val badgeFg = if (selected) pal.accentInk else pal.textDim
             addView(
                 Ui.text(context, badgeText, 15f, badgeFg, bold = selected).apply {

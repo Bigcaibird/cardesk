@@ -145,7 +145,7 @@ class TaskListDialog(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             // 设计板 s06 任务行：surfaceSoft 底 + 1px 描边 + 圆角 20
-            background = Ui.round(Skin.surfaceSoft, 20f, 1f, Skin.NAV_STROKE)
+            background = Ui.round(pal.surfaceSoft, 20f, 1f, Skin.NAV_STROKE)
             setPadding(24, 0, 24, 0)
             // 整行可点（点行进编辑器）—— 之前整行点下去和点普通文字没区别，
             // 用户会以为没点到。行很大，用行专用的缩放比例：轻轻一沉就够。
@@ -325,7 +325,7 @@ class TaskEditorDialog(
             setTextColor(pal.text)
             setHintTextColor(pal.textFaint)
             setTextSize(TypedValue.COMPLEX_UNIT_PX, 26f)
-            background = Ui.round(Skin.surfaceSoft, 18f, 1f, Skin.NAV_STROKE)
+            background = Ui.round(pal.surfaceSoft, 18f, 1f, Skin.NAV_STROKE)
             setPadding(22, 0, 22, 0)
             gravity = Gravity.CENTER_VERTICAL
             isSingleLine = true
@@ -406,7 +406,7 @@ class TaskEditorDialog(
         val actionRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = Ui.round(Skin.surfaceSoft, 18f, 1f, Skin.NAV_STROKE)
+            background = Ui.round(pal.surfaceSoft, 18f, 1f, Skin.NAV_STROKE)
             setPadding(22, 0, 22, 0)
             isClickable = true
             pressFeedback()
@@ -524,7 +524,7 @@ class TaskEditorDialog(
         if (existing != null) {
             val delBtn = Ui.text(context, "删除", 24f, pal.danger, bold = true).apply {
                 gravity = Gravity.CENTER
-                background = Ui.round(Skin.surfaceSoft, Shape.PILL, 1f, Skin.NAV_STROKE)
+                background = Ui.round(pal.surfaceSoft, Shape.PILL, 1f, Skin.NAV_STROKE)
                 setPadding(36, 14, 36, 14)
                 pressFeedback()
                 setOnClickListener { deleteExisting() }
@@ -570,7 +570,7 @@ class TaskEditorDialog(
                     background = if (active) {
                         Ui.round(pal.accent, Shape.PILL)
                     } else {
-                        Ui.round(Skin.surfaceSoft, Shape.PILL, 1f, Skin.NAV_STROKE)
+                        Ui.round(pal.surfaceSoft, Shape.PILL, 1f, Skin.NAV_STROKE)
                     }
                     setPadding(22, 14, 22, 14)
                     pressFeedback()
@@ -614,7 +614,7 @@ class TaskEditorDialog(
                     background = if (active) {
                         Ui.round(pal.accent, Shape.PILL)
                     } else {
-                        Ui.round(Skin.surfaceSoft, Shape.PILL, 1f, Skin.NAV_STROKE)
+                        Ui.round(pal.surfaceSoft, Shape.PILL, 1f, Skin.NAV_STROKE)
                     }
                     setPadding(16, 12, 16, 12)
                     pressFeedback()

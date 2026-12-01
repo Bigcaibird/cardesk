@@ -138,7 +138,11 @@ import com.cardesk.launcher.vehicle.VinReader
 class SettingsOverlay(
     context: Context,
     private val prefs: Prefs,
-    private val pal: Palette,
+    private var pal: Palette,
+    /**
+     * 主题基础配色（未叠桌面卡片/弹窗透明度），用于「桌面卡片」预览等需要从原始主题派生样式的场景。
+     */
+    private val basePal: Palette = pal,
     /**
      * 屏幕底部被**别的窗口**吃掉的高度（设计 px）。
      *
@@ -317,6 +321,12 @@ class SettingsOverlay(
      */
     var onCardStyleChange: (() -> Unit)? = null
 
+    /** Dock 透明度变更：刷新桌面 Dock 与全局 Dock。 */
+    var onDockStyleChange: (() -> Unit)? = null
+
+    /** 空调弹窗 / 应用抽屉 / 悬浮窗与最近任务 / 设置与通用弹窗透明度变更。 */
+    var onOverlayOpacityChange: (() -> Unit)? = null
+
     /**
      * 打开卡片颜色选择器（第五十八轮）。
      *
@@ -388,6 +398,7 @@ class SettingsOverlay(
                 NavItem("lyric", "歌词"),
                 NavItem("dualpip", "双画中画"),
                 NavItem("dock", "Dock 与导航栏"),
+                NavItem("overlays", "弹窗与浮层"),
             ),
         ),
         NavGroup(
@@ -620,6 +631,8 @@ class SettingsOverlay(
 
         val navPanel = pane()
         val contentPanel = pane()
+        navPanelView = navPanel
+        contentPanelView = contentPanel
         panelView = contentPanel
         val panes = FrameLayout(context).apply {
             // 保留两块面板边界外的柔阴影不被裁切；自身不设点击，让间隙与留白点击穿透到 scrimView 关闭。
@@ -664,11 +677,12 @@ class SettingsOverlay(
 
         val close = Ui.text(context, "×", 30f, pal.text).apply {
             gravity = Gravity.CENTER
-            background = Ui.round(Skin.surfaceStrong, ROW_RADIUS, 1f, Skin.GLASS_STROKE)
+            background = Ui.round(pal.surfaceStrong, ROW_RADIUS, 1f, Skin.GLASS_STROKE)
             // 按压反馈：关闭是唯一的「退出」动作，按下去要有回应。
             Motion.press(this)
             setOnClickListener { onClose?.invoke() }
         }
+        closeButtonView = close
         contentPanel.addView(close, FrameLayout.LayoutParams(56, 56, Gravity.TOP or Gravity.END).also {
             it.rightMargin = 24; it.topMargin = 24
         })
@@ -756,6 +770,18 @@ class SettingsOverlay(
         select(selectedKey.takeIf { key -> groups.any { g -> g.items.any { it.key == key } } } ?: groups.first().items.first().key)
     }
 
+    private var navPanelView: FrameLayout? = null
+    private var contentPanelView: FrameLayout? = null
+    private var closeButtonView: TextView? = null
+
+    /** 拖动「设置与通用弹窗透明度」滑杆时，实时刷新设置页两块主面板的不透明度。 */
+    fun refreshOpacity(newPal: Palette) {
+        pal = newPal
+        navPanelView?.background = GlassDrawable(PANEL_RADIUS, pal.surfaceStrong, Skin.GLASS_STROKE, true, true)
+        contentPanelView?.background = GlassDrawable(PANEL_RADIUS, pal.surfaceStrong, Skin.GLASS_STROKE, true, true)
+        closeButtonView?.background = Ui.round(pal.surfaceStrong, ROW_RADIUS, 1f, Skin.GLASS_STROKE)
+    }
+
     /** 供外部（深链/预览测试）直接切到某一页。 */
     fun showPageKey(key: String) = select(key)
 
@@ -832,6 +858,7 @@ class SettingsOverlay(
             "carinfo" -> pageCarInfo()
             "dock" -> pageDock()
             "quickapps" -> pageDock()
+            "overlays" -> pageOverlays()
             "oemsettings" -> pageOemSettings()
             "native" -> pageNativeSettings()
             "lyric" -> pageLyric()
@@ -1257,7 +1284,7 @@ class SettingsOverlay(
                 setPadding(padX, if (chipH > 0) 8 else 12, padX, if (chipH > 0) 8 else 12)
                 // 背景**始终存在**（未选中时是软白，选中态渐变过去）：
                 // 颜色渐变需要一个能改颜色的 drawable。
-                background = Ui.round(Skin.surfaceSoft, PILL, 1f, TRANSPARENT)
+                background = Ui.round(pal.surfaceSoft, PILL, 1f, TRANSPARENT)
                 // 按压反馈：分段项是「互斥选择」，按下去必须知道点中的是哪一格。
                 Motion.press(this)
             }
@@ -1295,7 +1322,7 @@ class SettingsOverlay(
      */
     private fun paintSegment(seg: TextView, active: Boolean, animate: Boolean = true) {
         val targetText = if (active) pal.accent else pal.textDim
-        val targetFill = if (active) pal.accentSoft else Skin.surfaceSoft
+        val targetFill = if (active) pal.accentSoft else pal.surfaceSoft
         val targetStroke = if (active) pal.accent else TRANSPARENT
         // 字重是**排版属性**，没法插值 —— 选中的那格直接加粗。
         seg.typeface = Typeface.create(Typeface.DEFAULT, if (active) Typeface.BOLD else Typeface.NORMAL)
@@ -1342,7 +1369,7 @@ class SettingsOverlay(
         val value = Ui.text(context, valueText, 16f, pal.text).apply {
             gravity = Gravity.CENTER
             setPadding(24, 12, 24, 12)
-            background = Ui.round(Skin.surfaceSoft, ROW_RADIUS, 1f, Skin.GLASS_STROKE)
+            background = Ui.round(pal.surfaceSoft, ROW_RADIUS, 1f, Skin.GLASS_STROKE)
             // 按压反馈：值胶囊是这一行**唯一**能点的地方，按下去要有回应。
             Motion.press(this)
             setOnClickListener { onClick() }
@@ -1414,7 +1441,7 @@ class SettingsOverlay(
         val valueBox = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = Ui.round(Skin.surfaceSoft, ROW_RADIUS, 1f, Skin.GLASS_STROKE)
+            background = Ui.round(pal.surfaceSoft, ROW_RADIUS, 1f, Skin.GLASS_STROKE)
             setPadding(24, 12, 20, 12)
             isClickable = true
         }
@@ -1624,7 +1651,7 @@ class SettingsOverlay(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             // 值胶囊与 [pickerRow] 同款：surfaceSoft 底 + 1px 玻璃描边 + 行圆角。
-            background = Ui.round(Skin.surfaceSoft, ROW_RADIUS, 1f, Skin.GLASS_STROKE)
+            background = Ui.round(pal.surfaceSoft, ROW_RADIUS, 1f, Skin.GLASS_STROKE)
             setPadding(24, 12, 20, 12)
             isClickable = true
         }
@@ -1645,7 +1672,7 @@ class SettingsOverlay(
         val panel = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
-            background = Ui.round(Skin.surfaceSoft, ROW_RADIUS, 1f, Skin.GLASS_STROKE)
+            background = Ui.round(pal.surfaceSoft, ROW_RADIUS, 1f, Skin.GLASS_STROKE)
             setPadding(0, 6, 0, 6)
         }
         hostCol.addView(panel, LinearLayout.LayoutParams(-1, -2).also {
@@ -1961,7 +1988,7 @@ class SettingsOverlay(
                     primary -> pal.accent
                     // 画板的白条是面板上最实的一档（`surfaceStrong`），
                     // 不是旧版那个跟行底一样的灰 —— 灰按钮在玻璃上等于没有按钮。
-                    else -> Skin.surfaceStrong
+                    else -> pal.surfaceStrong
                 },
                 BUTTON_RADIUS,
                 if (primary || danger) 0f else 1f,
@@ -2034,7 +2061,7 @@ class SettingsOverlay(
             gravity = Gravity.CENTER
             setPadding(28, 14, 28, 14)
             background = Ui.round(
-                if (primary) pal.accent else Skin.surfaceStrong,
+                if (primary) pal.accent else pal.surfaceStrong,
                 BUTTON_RADIUS,
                 if (primary) 0f else 1f,
                 Skin.GLASS_STROKE,
@@ -2702,7 +2729,7 @@ class SettingsOverlay(
             gravity = Gravity.CENTER_VERTICAL
             // 卡片圆角 24（设计令牌：卡片一档）。
             background = Ui.round(
-                if (selected) pal.accentSoft else Skin.surfaceStrong,
+                if (selected) pal.accentSoft else pal.surfaceStrong,
                 CARD_RADIUS,
                 1f,
                 if (selected) pal.accent else Skin.GLASS_STROKE,
@@ -2754,7 +2781,7 @@ class SettingsOverlay(
             gravity = Gravity.CENTER
             setPadding(24, 12, 24, 12)
             // 值胶囊：与 [pickerRow] / [dropdownRow] 同一款（surfaceSoft + 玻璃描边 + 行圆角）。
-            background = Ui.round(Skin.surfaceSoft, ROW_RADIUS, 1f, Skin.GLASS_STROKE)
+            background = Ui.round(pal.surfaceSoft, ROW_RADIUS, 1f, Skin.GLASS_STROKE)
             // 按压反馈：值胶囊是这一行唯一能点的地方。
             Motion.press(this)
             setOnClickListener { showTimePicker(label, minutes, onChange) }
@@ -2774,7 +2801,7 @@ class SettingsOverlay(
         overlay.addView(scrim, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         val sheet = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = Skin.glass(28f, true, Skin.SHEET_FILL)
+            background = Skin.glass(28f, true, pal.surface)
             setPadding(28, 24, 28, 28)
         }
         overlay.addView(sheet, LayoutParams(520, -2, Gravity.CENTER))
@@ -2823,7 +2850,7 @@ class SettingsOverlay(
         buttons.addView(
             Ui.text(context, "取消", 20f, pal.textDim).apply {
                 gravity = Gravity.CENTER
-                background = Ui.round(Skin.CHIP_FILL, 22f, 1f, Skin.CHIP_STROKE)
+                background = Ui.round(pal.surfaceSoft, 22f, 1f, Skin.CHIP_STROKE)
                 // 按压反馈：两个按钮是这一层里唯一能点的东西。
                 Motion.press(this)
                 setOnClickListener {
@@ -2969,7 +2996,7 @@ class SettingsOverlay(
             if (bmp != null) {
                 val iv = android.widget.ImageView(context).apply {
                     scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
-                    background = Ui.round(Skin.surfaceSoft, com.cardesk.launcher.core.Shape.INNER, 1f, Skin.GLASS_STROKE)
+                    background = Ui.round(pal.surfaceSoft, com.cardesk.launcher.core.Shape.INNER, 1f, Skin.GLASS_STROKE)
                     clipToOutline = true
                     setImageBitmap(bmp)
                 }
@@ -3023,7 +3050,7 @@ class SettingsOverlay(
             if (hasSlot) {
                 val iv = android.widget.ImageView(context).apply {
                     scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
-                    background = Ui.round(Skin.surfaceSoft, com.cardesk.launcher.core.Shape.INNER, 1f, Skin.GLASS_STROKE)
+                    background = Ui.round(pal.surfaceSoft, com.cardesk.launcher.core.Shape.INNER, 1f, Skin.GLASS_STROKE)
                     clipToOutline = true
                     if (cachedBmp != null) setImageBitmap(cachedBmp)
                 }
@@ -3121,7 +3148,7 @@ class SettingsOverlay(
         fun wpCard(topGap: Int = 14, block: () -> Unit) {
             val card = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                background = Ui.round(Skin.surfaceSoft, CARD_RADIUS, 1f, Skin.GLASS_STROKE)
+                background = Ui.round(pal.surfaceSoft, CARD_RADIUS, 1f, Skin.GLASS_STROKE)
                 setPadding(18, 14, 18, 14)
             }
             hostCol.addView(card, LinearLayout.LayoutParams(-1, -2).also {
@@ -3148,7 +3175,7 @@ class SettingsOverlay(
                 header.addView(
                     Ui.text(context, tagText, 12f, pal.textDim).apply {
                         setPadding(10, 2, 10, 2)
-                        background = Ui.round(Skin.surfaceStrong, com.cardesk.launcher.core.Shape.PILL)
+                        background = Ui.round(pal.surfaceStrong, com.cardesk.launcher.core.Shape.PILL)
                     },
                     LinearLayout.LayoutParams(-2, -2).also { it.leftMargin = 10 },
                 )
@@ -3176,7 +3203,7 @@ class SettingsOverlay(
                 background = if (primary) {
                     Ui.round(pal.accent, com.cardesk.launcher.core.Shape.PILL)
                 } else {
-                    Ui.round(Skin.surfaceStrong, com.cardesk.launcher.core.Shape.PILL, 1f, Skin.GLASS_STROKE)
+                    Ui.round(pal.surfaceStrong, com.cardesk.launcher.core.Shape.PILL, 1f, Skin.GLASS_STROKE)
                 }
                 Motion.press(this)
                 setOnClickListener { onClick() }
@@ -3210,7 +3237,7 @@ class SettingsOverlay(
                     pal.withAlpha(pal.danger, 0x70),
                 )
                 subtle -> Ui.round(TRANSPARENT, BUTTON_RADIUS, 1f, Skin.GLASS_STROKE)
-                else -> Ui.round(Skin.surfaceStrong, BUTTON_RADIUS, 1f, Skin.GLASS_STROKE)
+                else -> Ui.round(pal.surfaceStrong, BUTTON_RADIUS, 1f, Skin.GLASS_STROKE)
             }
             Motion.press(this)
             setOnClickListener { onClick() }
@@ -3254,7 +3281,7 @@ class SettingsOverlay(
                     if (usingVideo) {
                         val iv = android.widget.ImageView(context).apply {
                             scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
-                            background = Ui.round(Skin.surfaceSoft, CARD_RADIUS, 1f, Skin.GLASS_STROKE)
+                            background = Ui.round(pal.surfaceSoft, CARD_RADIUS, 1f, Skin.GLASS_STROKE)
                             clipToOutline = true
                             if (activeVideoThumb != null) setImageBitmap(activeVideoThumb)
                         }
@@ -3287,7 +3314,7 @@ class SettingsOverlay(
                     } else if (usingCustom && activeCustomBmp != null) {
                         val iv = android.widget.ImageView(context).apply {
                             scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
-                            background = Ui.round(Skin.surfaceSoft, CARD_RADIUS, 1f, Skin.GLASS_STROKE)
+                            background = Ui.round(pal.surfaceSoft, CARD_RADIUS, 1f, Skin.GLASS_STROKE)
                             clipToOutline = true
                             setImageBitmap(activeCustomBmp)
                         }
@@ -3422,7 +3449,7 @@ class SettingsOverlay(
                             tv.background = if (on) {
                                 Ui.round(pal.accentSoft, PILL, 1f, pal.accent)
                             } else {
-                                Ui.round(Skin.surfaceStrong, PILL, 1f, Skin.GLASS_STROKE)
+                                Ui.round(pal.surfaceStrong, PILL, 1f, Skin.GLASS_STROKE)
                             }
                         }
                     }
@@ -3946,7 +3973,7 @@ class SettingsOverlay(
         /** 把当前偏好算成生效的配色 + 圆角：刷新预览，并通知桌面全局生效。 */
         fun push() {
             val effective = com.cardesk.launcher.core.CardStyle.apply(
-                pal,
+                basePal,
                 prefs.cardColor,
                 prefs.cardOpacity,
                 prefs.cardRadius,
@@ -4579,7 +4606,7 @@ class SettingsOverlay(
         fun lyricCard(topGap: Int = 16, block: () -> Unit) {
             val card = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                background = Ui.round(Skin.surfaceSoft, CARD_RADIUS, 1f, Skin.GLASS_STROKE)
+                background = Ui.round(pal.surfaceSoft, CARD_RADIUS, 1f, Skin.GLASS_STROKE)
                 setPadding(20, 16, 20, 16)
             }
             hostCol.addView(card, LinearLayout.LayoutParams(-1, -2).also {
@@ -4601,7 +4628,7 @@ class SettingsOverlay(
                 header.addView(
                     Ui.text(context, tagText, 12f, pal.textDim).apply {
                         setPadding(10, 2, 10, 2)
-                        background = Ui.round(Skin.surfaceStrong, com.cardesk.launcher.core.Shape.PILL)
+                        background = Ui.round(pal.surfaceStrong, com.cardesk.launcher.core.Shape.PILL)
                     },
                     LinearLayout.LayoutParams(-2, -2).also { it.leftMargin = 10 },
                 )
@@ -4616,7 +4643,7 @@ class SettingsOverlay(
                 gravity = Gravity.CENTER
                 setPadding(14, 0, 14, 0)
                 tag = ACTION_BUTTON_MARK
-                background = Ui.round(Skin.surfaceStrong, BUTTON_RADIUS, 1f, Skin.GLASS_STROKE)
+                background = Ui.round(pal.surfaceStrong, BUTTON_RADIUS, 1f, Skin.GLASS_STROKE)
                 Motion.press(this)
                 setOnClickListener { onClick() }
             }
@@ -5282,9 +5309,101 @@ class SettingsOverlay(
             com.cardesk.launcher.ui.shell.DockBarView.refreshAll(context)
             logSettingDebug("dock_corner_radius", "Dock 圆角", from, it)
         }
+        sliderRow(
+            "Dock 透明度",
+            prefs.dockOpacity,
+            com.cardesk.launcher.core.CardStyle.MIN_OPACITY,
+            com.cardesk.launcher.core.CardStyle.MAX_OPACITY,
+            "%",
+            5,
+        ) { v ->
+            val from = prefs.dockOpacity
+            prefs.dockOpacity = v
+            logSetting("dock_opacity", "Dock 透明度", from, v)
+            onDockStyleChange?.invoke() ?: run {
+                com.cardesk.launcher.ui.shell.DockBarView.invalidateAll()
+                com.cardesk.launcher.ui.shell.NavSlotBarView.invalidateAll()
+            }
+        }
         actionButton("调整 Dock 按钮顺序…", full = true) {
             Logx.event(LogTags.SETTING, "进入 Dock 拖动排序模式")
             onReorderDock?.invoke()
+        }
+    }
+
+    /**
+     * 弹窗与浮层透明度：按实际功能与区域拆分，与桌面卡片、Dock 相互独立。
+     */
+    private fun pageOverlays() {
+        section("车控弹窗")
+        sliderRow(
+            "空调弹窗透明度",
+            prefs.climateOpacity,
+            com.cardesk.launcher.core.CardStyle.MIN_OPACITY,
+            com.cardesk.launcher.core.CardStyle.MAX_OPACITY,
+            "%",
+            5,
+        ) { v ->
+            val from = prefs.climateOpacity
+            prefs.climateOpacity = v
+            logSetting("climate_opacity", "空调弹窗透明度", from, v)
+            onOverlayOpacityChange?.invoke()
+        }
+
+        section("桌面浮层")
+        sliderRow(
+            "应用抽屉透明度",
+            prefs.drawerOpacity,
+            com.cardesk.launcher.core.CardStyle.MIN_OPACITY,
+            com.cardesk.launcher.core.CardStyle.MAX_OPACITY,
+            "%",
+            5,
+        ) { v ->
+            val from = prefs.drawerOpacity
+            prefs.drawerOpacity = v
+            logSetting("drawer_opacity", "应用抽屉透明度", from, v)
+            onOverlayOpacityChange?.invoke()
+        }
+        sliderRow(
+            "最近任务与悬浮窗透明度",
+            prefs.floatOpacity,
+            com.cardesk.launcher.core.CardStyle.MIN_OPACITY,
+            com.cardesk.launcher.core.CardStyle.MAX_OPACITY,
+            "%",
+            5,
+        ) { v ->
+            val from = prefs.floatOpacity
+            prefs.floatOpacity = v
+            logSetting("float_opacity", "最近任务与悬浮窗透明度", from, v)
+            onOverlayOpacityChange?.invoke()
+        }
+
+        section("系统弹窗")
+        sliderRow(
+            "设置与通用弹窗透明度",
+            prefs.dialogOpacity,
+            com.cardesk.launcher.core.CardStyle.MIN_OPACITY,
+            com.cardesk.launcher.core.CardStyle.MAX_OPACITY,
+            "%",
+            5,
+        ) { v ->
+            val from = prefs.dialogOpacity
+            prefs.dialogOpacity = v
+            logSetting("dialog_opacity", "设置与通用弹窗透明度", from, v)
+            refreshOpacity(com.cardesk.launcher.core.CardStyle.applySurfaceOpacity(basePal, v))
+            onOverlayOpacityChange?.invoke()
+        }
+
+        actionButton("恢复全部浮层默认透明度", full = true) {
+            val def = com.cardesk.launcher.core.CardStyle.DEFAULT_OPACITY
+            prefs.climateOpacity = def
+            prefs.drawerOpacity = def
+            prefs.floatOpacity = def
+            prefs.dialogOpacity = def
+            logSetting("overlay_opacity_reset", "恢复全部浮层默认透明度", 0, def)
+            refreshOpacity(com.cardesk.launcher.core.CardStyle.applySurfaceOpacity(basePal, def))
+            onOverlayOpacityChange?.invoke()
+            select("overlays")
         }
     }
 
@@ -6811,7 +6930,7 @@ class SettingsOverlay(
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = Ui.round(Skin.CHIP_FILL, CARD_RADIUS, 1f, Skin.CHIP_STROKE)
+            background = Ui.round(pal.surfaceSoft, CARD_RADIUS, 1f, Skin.CHIP_STROKE)
             setPadding(24, 22, 24, 22)
         }
         val qrFrame = FrameLayout(context).apply {

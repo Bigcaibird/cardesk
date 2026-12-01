@@ -205,7 +205,7 @@ class LauncherView(context: Context) : FrameLayout(context) {
     }
 
     private val prefs = Prefs(context.applicationContext)
-    private var pal: Palette = resolvePalette().also { Skin.apply(it) }
+    private var pal: Palette = resolvePalette().also { applySkin(it) }
     private val background = BackgroundView(context)
 
     /**
@@ -1443,13 +1443,13 @@ class LauncherView(context: Context) : FrameLayout(context) {
 
     private fun showUpdateAvailable(release: com.cardesk.launcher.core.update.R2Release) {
         if (overlayDialog != null) return
-        val dialog = com.cardesk.launcher.ui.dialogs.UpdateAvailableDialog(context, pal, release)
+        val dialog = com.cardesk.launcher.ui.dialogs.UpdateAvailableDialog(context, resolveDialogPalette(), release)
         dialog.onUpdate = {
             closeOverlayDialog(dialog)
             Logx.event(LogTags.SETTING, "启动更新：用户选择立即更新", "version" to release.version)
             val update = com.cardesk.launcher.ui.dialogs.UpdateDialog(
                 context,
-                pal,
+                resolveDialogPalette(),
                 autoDownload = release,
                 channel = prefs.updateChannel,
             )
@@ -1804,7 +1804,7 @@ class LauncherView(context: Context) : FrameLayout(context) {
         content.addView(floats, Ui.frame(Design.W.toInt(), Design.H.toInt()))
 
         // 浮窗层（page_floats 的窗口集合）：最多 2 个，默认 920×676，可拖动/缩放
-        floatLayer = com.cardesk.launcher.ui.floats.FloatWindowLayer(context, pal).apply {
+        floatLayer = com.cardesk.launcher.ui.floats.FloatWindowLayer(context, resolveFloatPalette()).apply {
             onChanged = { }
             // 最小化后的浮窗气泡留在气泡列
             onBubbleState = { boxes ->
@@ -1874,7 +1874,7 @@ class LauncherView(context: Context) : FrameLayout(context) {
         mark("build:dock")
 
         // 媒体来源菜单（musicSourceMenu/sceneSourceMenu）：放在最上层，遮罩可点空白收起
-        sourceMenu = SourceMenuLayer(context, pal).apply {
+        sourceMenu = SourceMenuLayer(context, resolveDialogPalette()).apply {
             onPick = { id -> applySource(id) }
             onToggle = { open -> navPage.setSourceMenuOpen(open) }
         }
@@ -2378,7 +2378,7 @@ class LauncherView(context: Context) : FrameLayout(context) {
     }
 
     /** 新建一个抽屉页实例（回调都绑好）。 */
-    private fun createDrawerPage(): DrawerPage = DrawerPage(context, pal).apply {
+    private fun createDrawerPage(): DrawerPage = DrawerPage(context, resolveDrawerPalette()).apply {
         onClose = { closeDrawer() }
         onOpenApp = { pkg, name, mini ->
             if (mini) {
@@ -2669,7 +2669,7 @@ class LauncherView(context: Context) : FrameLayout(context) {
         if (recentTasksPage != null) return
         // 同抽屉：最近任务页也插在状态栏之前，画中画全屏层会把它压在下面。
         exitPipFullscreenIfNeeded(page)
-        val page = RecentTasksPage(context, pal).apply {
+        val page = RecentTasksPage(context, resolveFloatPalette()).apply {
             onClose = { closeRecents() }
             onOpenApp = { app ->
                 if (com.cardesk.launcher.core.RecentTasks(context).open(app)) {
@@ -2751,7 +2751,7 @@ class LauncherView(context: Context) : FrameLayout(context) {
     fun showNavSlots() {
         if (navSlotDialog != null) return
         navSlots = NavSlots.load(prefs)
-        val dialog = NavSlotDialog(context, pal, navSlots)
+        val dialog = NavSlotDialog(context, resolveDialogPalette(), navSlots)
         dialog.onChange = { list ->
             navSlots = list.toMutableList()
             NavSlots.save(prefs, list)
@@ -2795,21 +2795,42 @@ class LauncherView(context: Context) : FrameLayout(context) {
      */
     private var forcedNight: Boolean? = null
 
-    private fun resolvePalette(): Palette {
+    /** 主题基础配色（日夜 + 自定义强调色，不含桌面卡片颜色与各区域透明度）。 */
+    private fun resolveBasePalette(): Palette {
         val night = forcedNight ?: resolveNight()
         val base = if (night) Palettes.night else Palettes.day
         val accent = prefs.accentColor
-        val themed = if (accent == 0) base else base.copy(
+        return if (accent == 0) base else base.copy(
             accent = accent,
             accentSoft = base.withAlpha(accent, 0x40),
         )
-        // 第五十八轮：卡片风格（透明度 / 颜色 / 圆角）叠在主题之上。
+    }
+
+    private fun resolvePalette(): Palette {
+        // 桌面卡片风格（透明度 / 颜色 / 圆角）与 Dock 透明度分开叠在主题基础配色之上。
         return com.cardesk.launcher.core.CardStyle.apply(
-            themed,
+            resolveBasePalette(),
             prefs.cardColor,
             prefs.cardOpacity,
             prefs.cardRadius,
+            prefs.dockOpacity,
         )
+    }
+
+    private fun resolveClimatePalette(): Palette =
+        com.cardesk.launcher.core.CardStyle.applySurfaceOpacity(resolveBasePalette(), prefs.climateOpacity)
+
+    private fun resolveDrawerPalette(): Palette =
+        com.cardesk.launcher.core.CardStyle.applySurfaceOpacity(resolveBasePalette(), prefs.drawerOpacity)
+
+    private fun resolveFloatPalette(): Palette =
+        com.cardesk.launcher.core.CardStyle.applySurfaceOpacity(resolveBasePalette(), prefs.floatOpacity)
+
+    private fun resolveDialogPalette(): Palette =
+        com.cardesk.launcher.core.CardStyle.applySurfaceOpacity(resolveBasePalette(), prefs.dialogOpacity)
+
+    private fun applySkin(cardPal: Palette) {
+        Skin.apply(cardPal, dialogPal = resolveDialogPalette(), dockOpacity = prefs.dockOpacity)
     }
 
     /**
@@ -2827,7 +2848,7 @@ class LauncherView(context: Context) : FrameLayout(context) {
 
     private fun applyTheme() {
         val old = pal
-        pal = resolvePalette().also { Skin.apply(it) }
+        pal = resolvePalette().also { applySkin(it) }
         Logx.i(LogTags.THEME, "主题切换", "night" to pal.night, "wasNight" to old.night, "accent" to prefs.accentColor)
         // 桌面换了日夜 → 告诉高德一声（跟随高德时除外，见 [pushDayNightToAmap]）。
         pushDayNightToAmap(pal.night)
@@ -3358,7 +3379,7 @@ class LauncherView(context: Context) : FrameLayout(context) {
         if (climate != null) return
         if (recentTasksPage != null) closeRecents()
         Logx.event(LogTags.HVAC, "打开空调浮层")
-        val page = ClimatePage(context, pal)
+        val page = ClimatePage(context, resolveClimatePalette())
         page.onClose = { closeClimate() }
         climate = page
         // 第四十九轮：空调浮层改成**整屏浮层**（设计板 `s04-hvac`）——
@@ -3398,7 +3419,7 @@ class LauncherView(context: Context) : FrameLayout(context) {
         lateinit var dialog: com.cardesk.launcher.ui.dialogs.DriveModeDialog
         dialog = com.cardesk.launcher.ui.dialogs.DriveModeDialog(
             context,
-            pal,
+            resolveDialogPalette(),
             info?.driveModeRaw,
             onSwitch = { value ->
                 com.cardesk.launcher.vehicle.VehicleController.setDriveMode(value) { ok, message ->
@@ -3428,7 +3449,7 @@ class LauncherView(context: Context) : FrameLayout(context) {
     private fun showHvac() {
         if (hvac != null) return
         Logx.event(LogTags.HVAC, "打开空调面板")
-        val panel = HvacPanelView(context, pal)
+        val panel = HvacPanelView(context, resolveClimatePalette())
         panel.bind(VehicleController.state, VehicleController.sourceLabel)
         panel.onDismiss = {
             content.removeView(panel)
@@ -3612,7 +3633,7 @@ fun toggleCam360() {
 
         val created = com.cardesk.launcher.ui.dialogs.DoorAlertDialog(
             context,
-            pal,
+            resolveDialogPalette(),
             items,
             info.doorsClosed,
             info.windowsOpen,
@@ -3712,7 +3733,7 @@ fun toggleCam360() {
             ?: return
         val created = com.cardesk.launcher.ui.dialogs.VehicleStatusDialog(
             context,
-            pal,
+            resolveDialogPalette(),
             info.doorsClosed,
             info.windowsOpen,
             info.hoodClosed,
@@ -3789,7 +3810,7 @@ fun toggleCam360() {
         val current = currentSlots[slotIndex]
         val picker = com.cardesk.launcher.ui.dialogs.AppPickerDialog(
             context,
-            pal,
+            resolveDialogPalette(),
             multiSelect = false,
             preselected = if (current.isEmpty()) emptySet() else setOf(current),
             title = "选择快捷应用",
@@ -3833,7 +3854,7 @@ fun toggleCam360() {
     fun showDockQuickApps(focusSlot: Int) {
         val config = com.cardesk.launcher.ui.dialogs.DockQuickAppsDialog(
             context,
-            pal,
+            resolveDialogPalette(),
             com.cardesk.launcher.core.DockQuickApps.PrefsStore(prefs),
             focusSlot,
         )
@@ -3860,7 +3881,7 @@ fun toggleCam360() {
     ) {
         val picker = com.cardesk.launcher.ui.dialogs.AppPickerDialog(
             context,
-            pal,
+            resolveDialogPalette(),
             multiSelect = false,
             preselected = if (current.isEmpty()) emptySet() else setOf(current),
             title = "选择快捷应用",
@@ -3881,7 +3902,7 @@ fun toggleCam360() {
     fun showSceneQuickControls() {
         val dialog = com.cardesk.launcher.ui.dialogs.SceneQuickControlsDialog(
             context,
-            pal,
+            resolveDialogPalette(),
             com.cardesk.launcher.core.SceneQuickControls.PrefsStore(prefs),
         )
         dialog.onChanged = { next ->
@@ -3990,7 +4011,7 @@ fun toggleCam360() {
         val defaults = if (::scenePage.isInitialized) scenePage.currentQuickAppPackages() else emptyList()
         val config = com.cardesk.launcher.ui.dialogs.SceneQuickAppsDialog(
             context,
-            pal,
+            resolveDialogPalette(),
             com.cardesk.launcher.core.SceneQuickApps.PrefsStore(prefs),
             defaultPkgs = defaults,
             focusSlot = focusSlot,
@@ -4015,7 +4036,7 @@ fun toggleCam360() {
         val current = currentSlots[idx]
         val picker = com.cardesk.launcher.ui.dialogs.AppPickerDialog(
             context,
-            pal,
+            resolveDialogPalette(),
             multiSelect = false,
             preselected = if (current.isEmpty()) emptySet() else setOf(current),
             title = "选择桌面快捷应用",
@@ -4039,7 +4060,7 @@ fun toggleCam360() {
     ) {
         val picker = com.cardesk.launcher.ui.dialogs.AppPickerDialog(
             context,
-            pal,
+            resolveDialogPalette(),
             multiSelect = false,
             preselected = if (current.isEmpty()) emptySet() else setOf(current),
             title = "选择桌面快捷应用",
@@ -4073,7 +4094,7 @@ fun toggleCam360() {
     /** 主题色选择（dialog_color_picker 等价物）。 */
     fun showAccentPicker() {        showOverlayDialog(
             com.cardesk.launcher.ui.dialogs.ColorPickerDialog(
-                context, pal, if (prefs.accentColor == 0) pal.accent else prefs.accentColor,
+                context, resolveDialogPalette(), if (prefs.accentColor == 0) pal.accent else prefs.accentColor,
             ).apply {
                 onPicked = { color ->
                     prefs.accentColor = color
@@ -4194,7 +4215,7 @@ fun toggleCam360() {
         val other = if (secondary) prefs.pipApp else prefs.pip2App
         val pre = if (current.isBlank()) emptySet() else setOf(current)
         val dialog = com.cardesk.launcher.ui.dialogs.AppPickerDialog(
-            context, pal, multiSelect = false, preselected = pre, panelHeight = 700,
+            context, resolveDialogPalette(), multiSelect = false, preselected = pre, panelHeight = 700,
         )
         dialog.onPicked = { set ->
             val picked = set.firstOrNull().orEmpty()
@@ -4229,7 +4250,7 @@ fun toggleCam360() {
      */
     fun showStatusApps() {
         val dialog = com.cardesk.launcher.ui.dialogs.AppPickerDialog(
-            context, pal,
+            context, resolveDialogPalette(),
             multiSelect = true,
             preselected = prefs.hideStatusApps,
             title = "指定隐藏状态栏的应用",
@@ -4337,7 +4358,7 @@ fun toggleCam360() {
     /** 计划任务列表（dialog_task_list 等价物）。 */
     fun showTasks() {
         if (taskList != null) return
-        val dialog = com.cardesk.launcher.ui.dialogs.TaskListDialog(context, pal, prefs)
+        val dialog = com.cardesk.launcher.ui.dialogs.TaskListDialog(context, resolveDialogPalette(), prefs)
         dialog.onEdit = { task -> showTaskEditor(task) }
         dialog.onClose = {
             // 走动画摘层：退场播完才真的移除
@@ -4351,7 +4372,7 @@ fun toggleCam360() {
 
     private fun showTaskEditor(task: com.cardesk.launcher.core.ScheduledTask?) {
         if (taskEditor != null) return
-        val dialog = com.cardesk.launcher.ui.dialogs.TaskEditorDialog(context, pal, prefs, task)
+        val dialog = com.cardesk.launcher.ui.dialogs.TaskEditorDialog(context, resolveDialogPalette(), prefs, task)
         dialog.onSaved = {
             // 保存完也要退场动画：直接摘掉的话「保存」这个动作是看不见的
             removeAnimated(dialog) {
@@ -4542,7 +4563,8 @@ fun toggleCam360() {
         val overlay = SettingsOverlay(
             context,
             prefs,
-            pal,
+            resolveDialogPalette(),
+            basePal = resolveBasePalette(),
             bottomReserve = settingsBottomReserve(),
         )
         overlay.onClose = { closeSettings() }
@@ -4595,14 +4617,14 @@ fun toggleCam360() {
         overlay.onShowUpdate = {
             val dialog = com.cardesk.launcher.ui.dialogs.UpdateDialog(
                 context,
-                pal,
+                resolveDialogPalette(),
                 channel = prefs.updateChannel,
             )
             dialog.onClose = { closeOverlayDialog(dialog) }
             showOverlayDialog(dialog)
         }
         overlay.onShowRestart = {
-            val dialog = com.cardesk.launcher.ui.dialogs.RestartDialog(context, pal)
+            val dialog = com.cardesk.launcher.ui.dialogs.RestartDialog(context, resolveDialogPalette())
             dialog.onClose = { closeOverlayDialog(dialog) }
             showOverlayDialog(dialog)
         }
@@ -4673,8 +4695,10 @@ fun toggleCam360() {
                 }
             }
         }
-        // 卡片风格（第五十八轮）：透明度 / 颜色 / 圆角 → 桌面重算 token 并刷新。
+        // 卡片风格（第五十八轮）：桌面卡片透明度 / 颜色 / 圆角 → 桌面重算 token 并刷新。
         overlay.onCardStyleChange = { applyCardStyle() }
+        overlay.onDockStyleChange = { applyDockStyle() }
+        overlay.onOverlayOpacityChange = { applyOverlayOpacity() }
         overlay.onShowCardColor = { showCardColorPicker() }
         settings = overlay
         // 画板 `s01..s25` 的状态栏**可见**、Dock **不可见**。
@@ -4713,7 +4737,7 @@ fun toggleCam360() {
         }
         val panel = android.widget.LinearLayout(context).apply {
             orientation = android.widget.LinearLayout.VERTICAL
-            setBackground(Skin.flat(com.cardesk.launcher.core.Shape.CARD, strong = true))
+            setBackground(Skin.flat(com.cardesk.launcher.core.Shape.CARD, strong = true, fill = Skin.dialogSurfaceStrong))
             setPadding(28, 18, 22, 18)
             isClickable = true
             setOnClickListener { }
@@ -6364,10 +6388,8 @@ fun toggleCam360() {
     fun applyCardStyle() {
         com.cardesk.launcher.core.CardStyle.applyRadius(prefs.cardRadius)
         pal = resolvePalette()
-        Skin.apply(pal)
+        applySkin(pal)
         if (::navPage.isInitialized) navPage.applyCardStyle()
-        com.cardesk.launcher.ui.shell.DockBarView.invalidateAll()
-        com.cardesk.launcher.ui.shell.NavSlotBarView.invalidateAll()
         refresh()
         invalidate()
         Logx.i(
@@ -6376,6 +6398,33 @@ fun toggleCam360() {
             "opacity" to prefs.cardOpacity,
             "color" to String.format("#%06X", prefs.cardColor and 0xFFFFFF),
             "radius" to prefs.cardRadius,
+        )
+    }
+
+    /** Dock 栏透明度变化：只更新 Dock 与槽位条（含全局悬浮 Dock），不碰桌面卡片与弹窗。 */
+    fun applyDockStyle() {
+        pal = resolvePalette()
+        applySkin(pal)
+        com.cardesk.launcher.ui.shell.DockBarView.invalidateAll()
+        com.cardesk.launcher.ui.shell.NavSlotBarView.invalidateAll()
+        invalidate()
+        Logx.i(LogTags.SETTING, "Dock 透明度已应用", "dockOpacity" to prefs.dockOpacity)
+    }
+
+    /** 空调 / 抽屉 / 悬浮窗 / 设置与通用弹窗透明度变化：只更新对应浮层区域。 */
+    fun applyOverlayOpacity() {
+        applySkin(pal)
+        val floatPal = resolveFloatPalette()
+        if (::floats.isInitialized) floats.palette = floatPal
+        settings?.refreshOpacity(resolveDialogPalette())
+        invalidate()
+        Logx.i(
+            LogTags.SETTING,
+            "浮层透明度已应用",
+            "climate" to prefs.climateOpacity,
+            "drawer" to prefs.drawerOpacity,
+            "float" to prefs.floatOpacity,
+            "dialog" to prefs.dialogOpacity,
         )
     }
 
@@ -6389,8 +6438,8 @@ fun toggleCam360() {
         showOverlayDialog(
             com.cardesk.launcher.ui.dialogs.ColorPickerDialog(
                 context,
-                pal,
-                if (prefs.cardColor == 0) pal.surface else prefs.cardColor,
+                resolveDialogPalette(),
+                if (prefs.cardColor == 0) resolveBasePalette().surface else prefs.cardColor,
                 title = "卡片颜色",
                 defaultColor = 0,
             ).apply {
@@ -6433,7 +6482,7 @@ fun toggleCam360() {
         showOverlayDialog(
             com.cardesk.launcher.ui.dialogs.ColorPickerDialog(
                 context,
-                pal,
+                resolveDialogPalette(),
                 current,
                 title = if (slot == 0) "主歌词颜色" else "副歌词颜色",
                 defaultColor = 0,
@@ -6843,7 +6892,7 @@ fun toggleCam360() {
             progress,
             track?.artwork,
         )
-        floats.palette = pal
+        floats.palette = resolveFloatPalette()
         hvac?.bind(state, VehicleController.sourceLabel)
         climate?.refresh()
         applyDockVisibility()

@@ -27,7 +27,11 @@ object Skin {
      *
      * 第四十九轮：材质常量**全部换成不透明纯色**（不再有 `0x12FFFFFF` 这类半透明玻璃色）。
      */
-    fun apply(pal: Palette) {
+    fun apply(
+        pal: Palette,
+        dialogPal: Palette = pal,
+        dockOpacity: Int = CardStyle.DEFAULT_OPACITY,
+    ) {
         isNight = pal.night
         TEXT = pal.text
         TEXT_SOFT = pal.textDim
@@ -43,6 +47,7 @@ object Skin {
         WINDOW_OPEN = pal.windowOpen
         CAR_STATE_WARN = pal.carStateWarn
         NAV_BG = pal.dock
+        this.dockOpacity = CardStyle.clampOpacity(dockOpacity)
         // 第三百二十四轮：强调色底（首页键激活态 / 应用键抽屉打开）不再直接压在
         // 模糊壁纸上（深色壁纸下会变成「黑块」），先叠一层玻璃面再上强调色，
         // 观感就是画板上的那块实心薄荷底。
@@ -53,8 +58,11 @@ object Skin {
         GLASS_STROKE = pal.stroke
         CHIP_FILL = pal.surfaceSoft
         CHIP_STROKE = pal.stroke
-        SHEET_FILL = pal.surface
-        SHEET_FILL_SOFT = pal.surfaceSoft
+        SHEET_FILL = dialogPal.surface
+        SHEET_FILL_SOFT = dialogPal.surfaceSoft
+        dialogSurface = dialogPal.surface
+        dialogSurfaceStrong = dialogPal.surfaceStrong
+        dialogSurfaceSoft = dialogPal.surfaceSoft
         SCRIM = pal.scrim
         surface = pal.surface
         surfaceStrong = pal.surfaceStrong
@@ -218,9 +226,16 @@ object Skin {
         return ink.copy(accent = accent, accentLight = accentLight)
     }
 
-    /** 浮层/对话框主体填充：纯色面（不再是半透明玻璃）。 */
+    /** 浮层/对话框主体填充（由 `dialogOpacity` 独立控制，不受桌面卡片透明度影响）。 */
     var SHEET_FILL = 0xFF1F232D.toInt()
     var SHEET_FILL_SOFT = 0xFF171A22.toInt()
+    var dialogSurface = 0xFF1F232D.toInt()
+    var dialogSurfaceStrong = 0xFF2A2F3B.toInt()
+    var dialogSurfaceSoft = 0xFF171A22.toInt()
+
+    /** 当前 Dock 栏透明度（0..100，供通透极简样式羽化层缩放）。 */
+    var dockOpacity: Int = CardStyle.DEFAULT_OPACITY
+        private set
 
     /** 弹层遮罩。 */
     var SCRIM = 0xA808090C.toInt()

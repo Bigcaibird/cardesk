@@ -114,7 +114,7 @@ class OnlineWallpaperDialog(
                 background = if (active) {
                     Ui.round(pal.accent, Shape.PILL)
                 } else {
-                    Ui.round(Skin.surfaceSoft, Shape.PILL, 1f, Skin.NAV_STROKE)
+                    Ui.round(pal.surfaceSoft, Shape.PILL, 1f, Skin.NAV_STROKE)
                 }
                 setPadding(24, 10, 24, 10)
                 pressFeedback()
@@ -201,12 +201,12 @@ class OnlineWallpaperDialog(
     private fun buildCard(entry: OnlineWallpaperEntry): View {
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = Skin.flat(Shape.INNER)
+            background = Skin.flat(Shape.INNER, fill = pal.surface)
             setPadding(16, 16, 16, 16)
         }
 
         val previewBox = FrameLayout(context).apply {
-            background = Ui.round(Skin.surfaceStrong, Shape.INNER, 1f, Skin.GLASS_STROKE)
+            background = Ui.round(pal.surfaceStrong, Shape.INNER, 1f, Skin.GLASS_STROKE)
             clipToOutline = true
         }
         val iv = ImageView(context).apply {
@@ -231,7 +231,7 @@ class OnlineWallpaperDialog(
         ).apply {
             gravity = Gravity.CENTER
             background = Ui.round(
-                if (entry.kind == WallpaperKind.VIDEO) pal.accent else Skin.surfaceSoft,
+                if (entry.kind == WallpaperKind.VIDEO) pal.accent else pal.surfaceSoft,
                 Shape.PILL,
             )
             setPadding(14, 4, 14, 4)
@@ -302,7 +302,7 @@ class OnlineWallpaperDialog(
             background = if (primary) {
                 Ui.round(pal.accent, Shape.PILL)
             } else {
-                Ui.round(Skin.surfaceSoft, Shape.PILL, 1f, Skin.NAV_STROKE)
+                Ui.round(pal.surfaceSoft, Shape.PILL, 1f, Skin.NAV_STROKE)
             }
             setPadding(18, 8, 18, 8)
             pressFeedback()
