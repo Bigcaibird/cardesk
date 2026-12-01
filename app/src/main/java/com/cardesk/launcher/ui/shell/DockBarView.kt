@@ -539,7 +539,12 @@ class DockBarView(context: Context) : View(context) {
     private fun drawBackdrop(canvas: Canvas, w: Float, h: Float) {
         if (minimalStyle) {
             // 通透极简样式：顶部羽化渐入的高斯模糊毛玻璃 + 柔和雾面渐变，无硬分割线。
-            Glass.featheredBlur(canvas, RectF(0f, 0f, w, h), offsetY = dockGlassOffsetY())
+            Glass.featheredBlur(
+                canvas,
+                RectF(0f, 0f, w, h),
+                offsetY = dockGlassOffsetY(),
+                opacityScale = Skin.dockOpacity / 100f,
+            )
             return
         }
         val radius = cornerRadius.coerceIn(0f, minOf(h, w) / 2f)

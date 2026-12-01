@@ -66,15 +66,27 @@ object CardStyle {
     fun clampRadius(value: Int): Int = value.coerceIn(MIN_RADIUS, MAX_RADIUS)
 
     /**
-     * 把卡片风格套到基础配色上，返回新的 [Palette]。
+     * 把桌面卡片风格套到基础配色上，返回新的 [Palette]。
+     *
+     * 桌面卡片透明度（[opacity]）与 Dock 透明度（[dockOpacity]）相互独立：
+     * - [opacity] 只缩放卡片面及卡内两层（`surface` / `surfaceStrong` / `surfaceSoft`）；
+     * - [dockOpacity] 单独缩放底栏背板（`dock`），默认 100 表示保持主题原样。
      *
      * @param base 主题基础配色（日间 / 夜间）
      * @param color 用户自选卡片色（0 = 跟随主题）
-     * @param opacity 卡片透明度（0..100）
+     * @param opacity 桌面卡片透明度（0..100）
      * @param radius 卡片圆角（设计坐标 px）
+     * @param dockOpacity Dock 栏透明度（0..100，默认 100 = 主题默认）
      */
-    fun apply(base: Palette, color: Int, opacity: Int, radius: Int): Palette {
-        val scale = clampOpacity(opacity) / 100f
+    fun apply(
+        base: Palette,
+        color: Int,
+        opacity: Int,
+        radius: Int,
+        dockOpacity: Int = DEFAULT_OPACITY,
+    ): Palette {
+        val cardScale = clampOpacity(opacity) / 100f
+        val dockScale = clampOpacity(dockOpacity) / 100f
         val face: Int
         val strong: Int
         val soft: Int
@@ -99,12 +111,26 @@ object CardStyle {
             }
         }
         return base.copy(
-            surface = scaleAlpha(face, scale),
-            surfaceStrong = scaleAlpha(strong, scale),
-            surfaceSoft = scaleAlpha(soft, scale),
-            // 第三百二十三轮：底栏（Dock / 槽位条背板，`Skin.NAV_BG`）跟同一档透明度走。
-            // 色相仍然跟随主题（自选卡片色只染卡面，不染底栏），只缩放 alpha。
-            dock = scaleAlpha(base.dock, scale),
+            surface = scaleAlpha(face, cardScale),
+            surfaceStrong = scaleAlpha(strong, cardScale),
+            surfaceSoft = scaleAlpha(soft, cardScale),
+            dock = scaleAlpha(base.dock, dockScale),
+        )
+    }
+
+    /**
+     * 按独立透明度缩放 [Palette] 的三层面（`surface` / `surfaceStrong` / `surfaceSoft`）。
+     *
+     * 供空调弹窗、应用抽屉、最近任务/悬浮窗、设置与通用弹窗等区域使用，
+     * 与桌面卡片透明度 / 卡片自选色完全解耦。
+     */
+    fun applySurfaceOpacity(base: Palette, opacity: Int): Palette {
+        val scale = clampOpacity(opacity) / 100f
+        if (scale >= 1f) return base
+        return base.copy(
+            surface = scaleAlpha(base.surface, scale),
+            surfaceStrong = scaleAlpha(base.surfaceStrong, scale),
+            surfaceSoft = scaleAlpha(base.surfaceSoft, scale),
         )
     }
 

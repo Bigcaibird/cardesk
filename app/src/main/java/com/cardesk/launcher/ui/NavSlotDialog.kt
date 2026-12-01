@@ -93,7 +93,7 @@ class NavSlotDialog(
         sheet = FrameLayout(context).apply {
             // 第四十九轮「浮屿」：纯扁平面 + 1px 描边。
             // 第五十一轮修正：设计板 `.card` 用的是 `--surface`，之前误用 `--surfaceStrong`。
-            background = Skin.flat(Shape.CARD)
+            background = Skin.flat(Shape.CARD, fill = pal.surface)
         }
         addView(
             sheet,
@@ -127,7 +127,7 @@ class NavSlotDialog(
         // 「完成」= 放在「添加」左侧（right=110 top=30），不与设计元素重叠
         val done = Ui.text(context, "完成", 24f, pal.accent, bold = true).apply {
             gravity = Gravity.CENTER
-            background = Ui.round(Skin.surfaceSoft, Shape.PILL, 1f, Skin.NAV_STROKE)
+            background = Ui.round(pal.surfaceSoft, Shape.PILL, 1f, Skin.NAV_STROKE)
             pressFeedback()
             setOnClickListener { close() }
         }
@@ -235,7 +235,7 @@ class NavSlotDialog(
     private fun button(label: String, primary: Boolean = false, onClick: () -> Unit): TextView =
         Ui.text(context, label, 18f, if (primary) pal.accent else pal.text, bold = true).apply {
             gravity = Gravity.CENTER
-            background = Ui.round(Skin.surfaceSoft, Shape.PILL, 1f, Skin.NAV_STROKE)
+            background = Ui.round(pal.surfaceSoft, Shape.PILL, 1f, Skin.NAV_STROKE)
             // 按压反馈：底部四个按钮以前按下毫无反馈，
             // 「+ 应用」「恢复默认」这类容易连点的按钮更需要这一下确认。
             pressFeedback()
@@ -270,7 +270,7 @@ class NavSlotDialog(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             // 设计板 s12：行是描边卡片（740×72 圆角 18）
-            background = Ui.round(Skin.surfaceSoft, 18f, 1f, Skin.NAV_STROKE)
+            background = Ui.round(pal.surfaceSoft, 18f, 1f, Skin.NAV_STROKE)
             setPadding(20, 0, 20, 0)
         }
         // 类型图标底板 52×52 圆角 16
@@ -371,14 +371,14 @@ class NavSlotDialog(
         return Ui.text(context, glyph, 24f, pal.textDim, bold = true).apply {
             gravity = Gravity.CENTER
             // 设计板 `.tile`：surfaceSoft 底 + 1px 描边 + 圆角 16
-            background = Ui.round(Skin.surfaceSoft, Shape.TILE, 1f, Skin.NAV_STROKE)
+            background = Ui.round(pal.surfaceSoft, Shape.TILE, 1f, Skin.NAV_STROKE)
         }
     }
 
     private fun miniButton(label: String, onClick: () -> Unit): TextView =
         Ui.text(context, label, 16f, pal.textDim).apply {
             gravity = Gravity.CENTER
-            background = Ui.round(Skin.surfaceSoft, 12f)
+            background = Ui.round(pal.surfaceSoft, 12f)
             // 按压反馈：「↑ / ↓」是连点最多的两个按钮，
             // 没有反馈时很容易连按三四下把槽位推过头。
             pressFeedback()
@@ -501,7 +501,7 @@ class NavSlotDialog(
                 row.addView(
                     Ui.text(context, label, 16f, pal.text).apply {
                         gravity = Gravity.CENTER
-                        background = Ui.round(Skin.surfaceSoft, 12f, 1f, Skin.NAV_STROKE)
+                        background = Ui.round(pal.surfaceSoft, 12f, 1f, Skin.NAV_STROKE)
                         maxLines = 1
                         ellipsize = android.text.TextUtils.TruncateAt.END
                         setPadding(10, 0, 10, 0)
@@ -571,7 +571,7 @@ class NavSlotDialog(
                 val cell = LinearLayout(context).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    background = Ui.round(Skin.surfaceSoft, 12f, 1f, Skin.NAV_STROKE)
+                    background = Ui.round(pal.surfaceSoft, 12f, 1f, Skin.NAV_STROKE)
                     setPadding(12, 0, 12, 0)
                     isClickable = true
                     pressFeedback()

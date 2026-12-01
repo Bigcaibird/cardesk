@@ -571,13 +571,58 @@ class Prefs(context: Context) {
     // ------------------------------------------------------------------ 卡片风格（第五十八轮）
 
     /**
-     * 卡片透明度（0..100，默认 100 = 完全不透明；0 = 卡面全透明，只留描边）。
+     * 桌面卡片透明度（0..100，默认 100 = 保持主题默认玻璃不透明度；0 = 卡面全透明，只留描边）。
      *
-     * 作用范围：卡面 + 卡内两层（[CardStyle.apply]）。
+     * 作用范围：仅桌面卡片（`ScenePage` / `NavPage` 等），不影响 Dock 与各类弹窗。
      */
     var cardOpacity: Int
         get() = CardStyle.clampOpacity(intValue("card_opacity", CardStyle.DEFAULT_OPACITY))
         set(value) = setIntValue("card_opacity", CardStyle.clampOpacity(value))
+
+    /**
+     * Dock 栏透明度（0..100，默认 100 = 主题默认；0 = 全透明）。
+     *
+     * 作用范围：桌面底栏 Dock、全局悬浮 Dock 与导航槽位条。
+     */
+    var dockOpacity: Int
+        get() = CardStyle.clampOpacity(intValue("dock_opacity", CardStyle.DEFAULT_OPACITY))
+        set(value) = setIntValue("dock_opacity", CardStyle.clampOpacity(value))
+
+    /**
+     * 空调弹窗透明度（0..100，默认 100 = 主题默认；0 = 全透明）。
+     *
+     * 作用范围：空调主弹窗（`ClimatePage`）与快捷空调面板（`HvacPanelView`）。
+     */
+    var climateOpacity: Int
+        get() = CardStyle.clampOpacity(intValue("climate_opacity", CardStyle.DEFAULT_OPACITY))
+        set(value) = setIntValue("climate_opacity", CardStyle.clampOpacity(value))
+
+    /**
+     * 应用抽屉透明度（0..100，默认 100 = 主题默认；0 = 全透明）。
+     *
+     * 作用范围：全部应用抽屉面板及其二级菜单（`DrawerPage`）。
+     */
+    var drawerOpacity: Int
+        get() = CardStyle.clampOpacity(intValue("drawer_opacity", CardStyle.DEFAULT_OPACITY))
+        set(value) = setIntValue("drawer_opacity", CardStyle.clampOpacity(value))
+
+    /**
+     * 最近任务与悬浮窗透明度（0..100，默认 100 = 主题默认；0 = 全透明）。
+     *
+     * 作用范围：最近任务面板（`RecentTasksPage`）与桌面悬浮窗（`FloatWindowLayer` / `MediaFloatCard`）。
+     */
+    var floatOpacity: Int
+        get() = CardStyle.clampOpacity(intValue("float_opacity", CardStyle.DEFAULT_OPACITY))
+        set(value) = setIntValue("float_opacity", CardStyle.clampOpacity(value))
+
+    /**
+     * 设置与通用弹窗透明度（0..100，默认 100 = 主题默认；0 = 全透明）。
+     *
+     * 作用范围：桌面设置面板（`SettingsOverlay`）与各类模态对话框（`DialogSheet` 等）。
+     */
+    var dialogOpacity: Int
+        get() = CardStyle.clampOpacity(intValue("dialog_opacity", CardStyle.DEFAULT_OPACITY))
+        set(value) = setIntValue("dialog_opacity", CardStyle.clampOpacity(value))
 
     /**
      * 卡片颜色（0 = 跟随主题；否则是用户自选色，ARGB）。

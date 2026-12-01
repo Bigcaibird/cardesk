@@ -84,7 +84,7 @@ abstract class DialogSheet(
             // 第五十一轮修正：之前误传 `strong = true`（= `--surfaceStrong`），
             // 面板底色比设计板深一档（日 #E8EBF1 vs #FFFFFF / 夜 #2A2F3B vs #1F232D）。
             // 这里必须走默认分支（`GLASS_STRONG_FILL` = `pal.surface`）。
-            background = Skin.flat(Shape.CARD)
+            background = Skin.flat(Shape.CARD, fill = pal.surface)
             isClickable = true
             setOnClickListener { }
         }
@@ -210,7 +210,7 @@ abstract class DialogSheet(
     /** 「关闭」胶囊本体（不自动摆放，方便放到面板的其它位置）。 */
     protected fun closePill(sizePx: Float = 24f): TextView = Ui.text(context, "关闭", sizePx, pal.textDim).apply {
         gravity = Gravity.CENTER
-        background = Ui.round(Skin.surfaceSoft, Shape.PILL, 1f, Skin.NAV_STROKE)
+        background = Ui.round(pal.surfaceSoft, Shape.PILL, 1f, Skin.NAV_STROKE)
         pressFeedback()
         setOnClickListener { onClose?.invoke() }
     }
@@ -230,7 +230,7 @@ abstract class DialogSheet(
     ): LinearLayout {
         val seg = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = Ui.round(Skin.surfaceSoft, Shape.PILL, 1f, Skin.NAV_STROKE)
+            background = Ui.round(pal.surfaceSoft, Shape.PILL, 1f, Skin.NAV_STROKE)
             setPadding(5, 5, 5, 5)
         }
         items.forEachIndexed { index, entry ->
@@ -263,7 +263,7 @@ abstract class DialogSheet(
             background = if (active) {
                 Ui.round(pal.accent, Shape.PILL)
             } else {
-                Ui.round(Skin.surfaceSoft, Shape.PILL, 1f, Skin.NAV_STROKE)
+                Ui.round(pal.surfaceSoft, Shape.PILL, 1f, Skin.NAV_STROKE)
             }
             gravity = Gravity.CENTER
             setPadding(padH, padV, padH, padV)
@@ -371,7 +371,7 @@ internal class FlatSwitch(context: Context) : View(context) {
         val radius = h / 2f
 
         paint.style = Paint.Style.FILL
-        paint.color = if (on) accent else Skin.surfaceStrong
+        paint.color = if (on) accent else Skin.dialogSurfaceStrong
         canvas.drawRoundRect(0f, 0f, w, h, radius, radius, paint)
 
         paint.style = Paint.Style.STROKE
@@ -380,7 +380,7 @@ internal class FlatSwitch(context: Context) : View(context) {
         canvas.drawRoundRect(0.5f, 0.5f, w - 0.5f, h - 0.5f, radius, radius, paint)
 
         paint.style = Paint.Style.FILL
-        paint.color = if (on) 0xFFFFFFFF.toInt() else Skin.surface
+        paint.color = if (on) 0xFFFFFFFF.toInt() else Skin.dialogSurface
         val knob = KNOB.toFloat()
         canvas.drawCircle(knobCx, 4f + knob / 2f, knob / 2f, paint)
     }
@@ -482,7 +482,7 @@ internal class IconView(
  */
 internal class DashBox(context: Context) : FrameLayout(context) {
 
-    var fill: Int = Skin.surfaceSoft
+    var fill: Int = Skin.dialogSurfaceSoft
     var stroke: Int = Skin.NAV_STROKE
     var corner: Float = 22f
 

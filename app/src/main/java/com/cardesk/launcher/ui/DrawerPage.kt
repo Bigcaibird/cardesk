@@ -153,7 +153,7 @@ class DrawerPage(context: Context, private val pal: Palette) : FrameLayout(conte
         // 旧版是 `Skin.flat` 的扁平面；画板这里是一整块半透明玻璃
         // （下面是壁纸的模糊版 + 1px 白边 + 柔影），所以换成 GlassDrawable。
         val panel = FrameLayout(context).apply {
-            background = GlassDrawable(28f, Skin.surface, Skin.GLASS_STROKE, true, true)
+            background = GlassDrawable(28f, pal.surface, Skin.GLASS_STROKE, true, true)
             isClickable = true
             setOnClickListener { }
         }
@@ -715,7 +715,7 @@ class DrawerPage(context: Context, private val pal: Palette) : FrameLayout(conte
         }
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = Skin.flat(Shape.CARD)
+            background = Skin.flat(Shape.CARD, fill = pal.surface)
             setPadding(30, 26, 30, 22)
         }
         card.addView(Ui.text(context, display, 30f, pal.text, bold = true), LinearLayout.LayoutParams(-1, -2))
@@ -906,7 +906,7 @@ class DrawerPage(context: Context, private val pal: Palette) : FrameLayout(conte
         }
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = Skin.flat(Shape.CARD)
+            background = Skin.flat(Shape.CARD, fill = pal.surface)
             setPadding(34, 28, 34, 26)
             isClickable = true
         }
@@ -930,7 +930,7 @@ class DrawerPage(context: Context, private val pal: Palette) : FrameLayout(conte
                 gravity = Gravity.CENTER
                 setPadding(28, 12, 28, 12)
                 background = Ui.round(
-                    if (primary) Skin.ACCENT else Skin.CHIP_FILL,
+                    if (primary) Skin.ACCENT else pal.surfaceSoft,
                     Shape.PILL,
                     if (primary) 0f else 1f,
                     Skin.CHIP_STROKE,
@@ -968,7 +968,7 @@ class DrawerPage(context: Context, private val pal: Palette) : FrameLayout(conte
         }
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = Skin.flat(Shape.CARD)
+            background = Skin.flat(Shape.CARD, fill = pal.surface)
             setPadding(34, 28, 34, 26)
             isClickable = true
         }
@@ -982,7 +982,7 @@ class DrawerPage(context: Context, private val pal: Palette) : FrameLayout(conte
             setTextColor(pal.text)
             setHintTextColor(pal.textFaint)
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 26f)
-            background = Ui.round(Skin.surfaceSoft, 18f, 1f, Skin.NAV_STROKE)
+            background = Ui.round(pal.surfaceSoft, 18f, 1f, Skin.NAV_STROKE)
             setPadding(22, 0, 22, 0)
             isSingleLine = true
             setSelection(text.length)
@@ -997,7 +997,7 @@ class DrawerPage(context: Context, private val pal: Palette) : FrameLayout(conte
                 gravity = Gravity.CENTER
                 setPadding(28, 12, 28, 12)
                 background = Ui.round(
-                    if (primary) Skin.ACCENT else Skin.CHIP_FILL,
+                    if (primary) Skin.ACCENT else pal.surfaceSoft,
                     Shape.PILL,
                     if (primary) 0f else 1f,
                     Skin.CHIP_STROKE,

@@ -102,7 +102,7 @@ class AppPickerDialog(
 
         // 搜索框 (40,92) 1000×68 圆角 18：放大镜 24 + 提示「搜索应用」22px，间距 14
         val searchBox = FrameLayout(context).apply {
-            background = Ui.round(Skin.surfaceSoft, 18f, 1f, Skin.NAV_STROKE)
+            background = Ui.round(pal.surfaceSoft, 18f, 1f, Skin.NAV_STROKE)
         }
         val searchIcon = IconView(context, IconView.Glyph.SEARCH, 24f).apply { iconColor = pal.textFaint }
         searchBox.addView(searchIcon, FrameLayout.LayoutParams(24, 24, Gravity.START or Gravity.CENTER_VERTICAL).apply { leftMargin = 20 })
@@ -301,7 +301,7 @@ class AppPickerDialog(
 
         // 图标 96×96 圆角 26（surfaceSoft），应用图标居中
         val iconBox = FrameLayout(context).apply {
-            background = Ui.round(Skin.surfaceSoft, 26f, if (active) 2f else 0f, if (active) pal.accent else 0)
+            background = Ui.round(pal.surfaceSoft, 26f, if (active) 2f else 0f, if (active) pal.accent else 0)
         }
         val loaded = runCatching {
             val pm = context.packageManager

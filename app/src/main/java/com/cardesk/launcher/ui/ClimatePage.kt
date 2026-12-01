@@ -118,9 +118,8 @@ class ClimatePage(context: Context, private val pal: Palette) : FrameLayout(cont
         addView(scrim, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
         val card = FrameLayout(context).apply {
-            // 整页 = 一块大玻璃（L2 浮层）：圆角按浮层规格 28，面用 surfaceStrong ——
-            // 面板是「压在最上面的一层玻璃」，比卡片（surface）更实一点。
-            background = GlassDrawable(SHEET_RADIUS, Skin.surfaceStrong, Skin.GLASS_STROKE, true, true)
+            // 整页 = 一块大玻璃（L2 浮层）：圆角按浮层规格 28，面用空调弹窗独立透明度的 pal.surfaceStrong。
+            background = GlassDrawable(SHEET_RADIUS, pal.surfaceStrong, Skin.GLASS_STROKE, true, true)
             // 吞掉面板内的空白点击，避免落到遮罩上误关闭（只有面板外点击才关闭）
             isClickable = true
             setOnClickListener { }
@@ -217,8 +216,8 @@ class ClimatePage(context: Context, private val pal: Palette) : FrameLayout(cont
         // 它是最主要的退出口，弱化会让人犹豫。
         val closeBtn = Ui.text(context, "关闭", 20f, Skin.TEXT).apply {
             gravity = Gravity.CENTER
-            // 卡片面用 surface：比面板（surfaceStrong）透一档，压在玻璃上才像一块浮起来的小玻璃。
-            background = Ui.round(Skin.surface, Shape.PILL, 1f, Skin.GLASS_STROKE)
+            // 卡片面用 pal.surface：跟随空调弹窗独立透明度。
+            background = Ui.round(pal.surface, Shape.PILL, 1f, Skin.GLASS_STROKE)
             isClickable = true
             pressFeedback()
             setOnClickListener { onClose?.invoke() }

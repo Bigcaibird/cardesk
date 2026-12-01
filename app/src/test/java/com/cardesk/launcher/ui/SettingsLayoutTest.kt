@@ -53,7 +53,7 @@ class SettingsLayoutTest {
     @Test
     fun `导航树里合并后的页面都在`() {
         val rows = navRows(overlay())
-        for (key in listOf("boot", "cards", "lyric", "dock", "media")) {
+        for (key in listOf("boot", "cards", "lyric", "dock", "overlays", "media")) {
             assertNotNull("导航树里应该有「$key」", rows[key])
         }
     }
@@ -61,10 +61,8 @@ class SettingsLayoutTest {
     @Test
     fun `导航项比合并前少了`() {
         val rows = navRows(overlay())
-        // 合并前 28 项。这轮把「桌面自启 / 卡片风格 / 桌面歌词 / 仪表歌词 /
-        // Dock 快捷应用」五项并进了别的页（-5），又新开「歌词」「媒体源」「关于」三项（+3），
-        // 净剩 26 项。
-        assertEquals("导航项应该正好是 26 项（28 - 5 + 3）", 26, rows.size)
+        // 合并后 26 项 + 新增「弹窗与浮层」（独立调节空调/抽屉/悬浮窗/设置弹窗透明度）= 27 项。
+        assertEquals("导航项应该正好是 27 项", 27, rows.size)
     }
 
     @Test

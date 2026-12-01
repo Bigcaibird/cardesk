@@ -146,7 +146,7 @@ class DockQuickAppsDialog(
         val pkg = slots.getOrElse(index) { "" }
         val label = appLabel(pkg)
         return FrameLayout(context).apply {
-            background = Ui.round(Skin.surfaceSoft, 18f, 1f, if (index == focus) pal.accent else Skin.NAV_STROKE)
+            background = Ui.round(pal.surfaceSoft, 18f, 1f, if (index == focus) pal.accent else Skin.NAV_STROKE)
             isClickable = true
             pressFeedback()
             setOnClickListener {
@@ -168,14 +168,14 @@ class DockQuickAppsDialog(
                     )
                 } else {
                     // 取不到图标 → 首字占位（与 Dock 上的空槽同一套底板）
-                    iconBox.background = Ui.round(Skin.surfaceSoft, 18f)
+                    iconBox.background = Ui.round(pal.surfaceSoft, 18f)
                     iconBox.addView(
                         Ui.text(context, label.take(1), 26f, pal.textDim).apply { gravity = Gravity.CENTER },
                         FrameLayout.LayoutParams(56, 56),
                     )
                 }
             } else {
-                iconBox.background = Ui.round(Skin.surfaceSoft, 18f)
+                iconBox.background = Ui.round(pal.surfaceSoft, 18f)
                 iconBox.addView(
                     Ui.text(context, "+", 28f, pal.textFaint).apply { gravity = Gravity.CENTER },
                     FrameLayout.LayoutParams(56, 56),

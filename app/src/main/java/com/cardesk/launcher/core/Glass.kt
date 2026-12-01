@@ -170,7 +170,10 @@ object Glass {
         rect: RectF,
         offsetX: Float = 0f,
         offsetY: Float = 0f,
+        opacityScale: Float = 1f,
     ) {
+        val scale = opacityScale.coerceIn(0f, 1f)
+        if (scale <= 0.001f) return
         val bmp = backdrop
         if (bmp != null && !bmp.isRecycled && bmp.width > 0 && bmp.height > 0) {
             if (bmp !== cachedShaderBmp || cachedShader == null) {
@@ -185,7 +188,11 @@ object Glass {
                 blurShader.setLocalMatrix(shaderMatrix)
                 val mask = LinearGradient(
                     rect.left, rect.top, rect.left, rect.bottom,
-                    intArrayOf(0x00000000, 0xCC000000.toInt(), 0xFF000000.toInt()),
+                    intArrayOf(
+                        0x00000000,
+                        CardStyle.scaleAlpha(0xCC000000.toInt(), scale),
+                        CardStyle.scaleAlpha(0xFF000000.toInt(), scale),
+                    ),
                     floatArrayOf(0f, 0.35f, 1f),
                     Shader.TileMode.CLAMP,
                 )
@@ -198,10 +205,13 @@ object Glass {
                 bitmapPaint.shader = null
             }
         }
-        val tintColors = if (Skin.isNight) {
+        val rawTintColors = if (Skin.isNight) {
             intArrayOf(0x000E121A, 0x520E121A, 0x8C0E121A.toInt())
         } else {
             intArrayOf(0x00FFFFFF, 0x38FFFFFF, 0x66F5F2FA)
+        }
+        val tintColors = IntArray(rawTintColors.size) { i ->
+            CardStyle.scaleAlpha(rawTintColors[i], scale)
         }
         fillPaint.shader = LinearGradient(
             rect.left, rect.top, rect.left, rect.bottom,

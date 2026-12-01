@@ -31,7 +31,7 @@ class EnhancedNavBarView(context: Context) : FrameLayout(context) {
     var palette: Palette = Palettes.night
         set(value) {
             field = value
-            setBackgroundDrawable(Skin.glass(40f, strong = true))
+            setBackgroundDrawable(Skin.glass(40f, strong = true, fill = Skin.NAV_BG))
             invalidate()
         }
 
