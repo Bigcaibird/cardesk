@@ -39,6 +39,64 @@ object Car3dPainter {
     private val filterPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
 
     /**
+     * 一张位图「实心像素外接框」（位图像素坐标，左/上闭、右/下开）的缓存。
+     *
+     * 车体边界只取决于位图本身，与画到哪个槽位无关 —— 一张图扫一次就够。
+     * `Bitmap.equals` 是同一性比较，所以 `WeakHashMap` 不会拖住已退役的位图；
+     * 全透明的图存 [EMPTY_BOUNDS]（`isEmpty()` 为 true），用来区分「扫过了、没有实心像素」。
+     */
+    private val opaqueCache = java.util.WeakHashMap<android.graphics.Bitmap, RectF>()
+
+    /** 「扫过了，一个实心像素都没有」的哨兵（见 [opaqueCache]）。 */
+    private val EMPTY_BOUNDS = RectF(0f, 0f, -1f, -1f)
+
+    /**
+     * 扫 alpha≥200 的实心像素，返回位图像素坐标的外接框；全透明返回 null。
+     *
+     * ## 第331轮：这里原来每帧逐像素 `Bitmap.getPixel()`
+     *
+     * 251×448 的车模图 = **11 万次 JNI/帧**；播放音乐时车况卡跟着整窗 55fps 重绘
+     * （实测 `dumpsys gfxinfo`：暂停 1.5fps / 播放 55fps），等于每秒 600 万次 `getPixel`
+     * 全压在主线程上 —— 820A 上单帧光扫像素就要几十毫秒，Dock 点击要等好几秒才响应
+     * （BUG-20261201-01「桌面 dock 非常卡、点击没反应」的现场就是这样）。
+     *
+     * 改成 `getPixels()` 整张读一次（1 次 JNI）+ 纯 Java 扫，结果按位图缓存：
+     * 常态下每张图只扫一次，之后每帧只剩一次查表和 4 次乘加。
+     */
+    private fun pixelBounds(bmp: android.graphics.Bitmap): RectF? {
+        synchronized(opaqueCache) {
+            opaqueCache[bmp]?.let { return if (it.isEmpty) null else it }
+        }
+        val bw = bmp.width
+        val bh = bmp.height
+        if (bw <= 0 || bh <= 0) return null
+        val px = IntArray(bw * bh)
+        bmp.getPixels(px, 0, bw, 0, 0, bw, bh)
+        var minX = bw
+        var minY = bh
+        var maxX = -1
+        var maxY = -1
+        for (y in 0 until bh) {
+            val row = y * bw
+            for (x in 0 until bw) {
+                if (((px[row + x] ushr 24) and 0xFF) >= 200) {
+                    if (x < minX) minX = x
+                    if (y < minY) minY = y
+                    if (x > maxX) maxX = x
+                    if (y > maxY) maxY = y
+                }
+            }
+        }
+        val rect = if (maxX < 0) {
+            EMPTY_BOUNDS
+        } else {
+            RectF(minX.toFloat(), minY.toFloat(), (maxX + 1).toFloat(), (maxY + 1).toFloat())
+        }
+        synchronized(opaqueCache) { opaqueCache[bmp] = rect }
+        return if (maxX < 0) null else rect
+    }
+
+    /**
      * 一个槽位（一张 `View` 或一块 Canvas 区域）的 car3d 状态机。
      *
      * `ScenePage` 的胎压卡/车况卡共用一个实例（同一台车、同一套动画、两个尺寸的位图）；
@@ -202,33 +260,23 @@ object Car3dPainter {
             return true
         }
 
-        /** 扫 alpha≥200 的实心像素，映射到画布坐标；全透明返回 null。 */
+        /**
+         * 把 [pixelBounds] 的位图像素框映射到画布坐标；全透明返回 null。
+         *
+         * 映射是纯算术，每帧照算不花钱 —— 贵的部分（扫像素）已经按位图缓存掉了。
+         */
         private fun opaqueBounds(bmp: android.graphics.Bitmap, dst: android.graphics.RectF): android.graphics.RectF? {
+            val px = pixelBounds(bmp) ?: return null
             val bw = bmp.width
             val bh = bmp.height
             if (bw <= 0 || bh <= 0) return null
-            var minX = bw
-            var minY = bh
-            var maxX = -1
-            var maxY = -1
-            for (y in 0 until bh) {
-                for (x in 0 until bw) {
-                    if (((bmp.getPixel(x, y) ushr 24) and 0xFF) >= 200) {
-                        if (x < minX) minX = x
-                        if (y < minY) minY = y
-                        if (x > maxX) maxX = x
-                        if (y > maxY) maxY = y
-                    }
-                }
-            }
-            if (maxX < 0) return null
             val sx = dst.width() / bw
             val sy = dst.height() / bh
             return android.graphics.RectF(
-                dst.left + minX * sx,
-                dst.top + minY * sy,
-                dst.left + (maxX + 1) * sx,
-                dst.top + (maxY + 1) * sy,
+                dst.left + px.left * sx,
+                dst.top + px.top * sy,
+                dst.left + px.right * sx,
+                dst.top + px.bottom * sy,
             )
         }
 
