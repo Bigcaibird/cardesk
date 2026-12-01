@@ -37,6 +37,15 @@ class LyricScalePreviewView(context: Context) : View(context) {
             invalidate()
         }
 
+    /** 行间距倍数（0.5 ~ 2.0，默认 1.0，跟 [ScenePage.lyricLineGapScale] 同步）。 */
+    var lineGapScale: Float = 1f
+        set(value) {
+            val next = value.coerceIn(0.5f, 2.0f)
+            if (field == next) return
+            field = next
+            invalidate()
+        }
+
     /**
      * 预览的**布局**（跟桌面同一个开关）。
      *
@@ -115,7 +124,7 @@ class LyricScalePreviewView(context: Context) : View(context) {
             val base = LyricBlockLayout.baselines(
                 asc,
                 desc,
-                ScenePage.LYRIC_GAP_MAIN * lay.gapScale * k,
+                ScenePage.LYRIC_GAP_MAIN * lay.gapScale * k * lineGapScale,
                 rows,
                 current,
             )

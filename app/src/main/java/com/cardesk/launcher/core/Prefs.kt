@@ -914,6 +914,15 @@ class Prefs(context: Context) {
         set(value) = setIntValue("scene_lyric_scale_pct", value.coerceIn(70, 140))
 
     /**
+     * 首页中央大字歌词的**行间距百分比**（`scene_lyric_line_gap_pct`，默认 100，范围 50..200）。
+     *
+     * 100% = 设计默认行距；调小更紧凑、调大更舒展，同时作用于桌面首页与设置页预览条。
+     */
+    var sceneLyricLineGapPct: Int
+        get() = intValue("scene_lyric_line_gap_pct", 100).coerceIn(50, 200)
+        set(value) = setIntValue("scene_lyric_line_gap_pct", value.coerceIn(50, 200))
+
+    /**
      * 首页中央大字歌词的**布局**（`scene_lyric_layout`，默认 `three`）。
      *
      * 第 117 轮：两种布局可选 ——
@@ -969,6 +978,15 @@ class Prefs(context: Context) {
     var dockCornerRadius: Int
         get() = intValue("dock_corner_radius", 0).coerceIn(0, 52)
         set(value) = setIntValue("dock_corner_radius", value.coerceIn(0, 52))
+
+    /**
+     * Dock 栏外观样式（`dock_style`）：
+     * - [DOCK_STYLE_CLASSIC]（0）：经典玻璃底栏（默认）
+     * - [DOCK_STYLE_MINIMAL]（1）：通透极简渐变无边框样式（参考 Flyme Auto 风格）
+     */
+    var dockStyle: Int
+        get() = intValue(KEY_DOCK_STYLE, DOCK_STYLE_CLASSIC).coerceIn(DOCK_STYLE_CLASSIC, DOCK_STYLE_MINIMAL)
+        set(value) = setIntValue(KEY_DOCK_STYLE, value.coerceIn(DOCK_STYLE_CLASSIC, DOCK_STYLE_MINIMAL))
 
     /**
      * 桌面紧凑模式副歌词字号（`desk_desk_compact_sub_sp`，默认 20，范围 10..48）。
@@ -1587,6 +1605,9 @@ class Prefs(context: Context) {
          * 窗口永远不出现，所以不散落成字面量。
          */
         const val KEY_GLOBAL_DOCK = "global_dock_enabled"
+        const val KEY_DOCK_STYLE = "dock_style"
+        const val DOCK_STYLE_CLASSIC = 0
+        const val DOCK_STYLE_MINIMAL = 1
 
         /** 天气定位：最近一次拿到的城市名。 */
         const val KEY_WEATHER_CITY = "weather_fix_city"

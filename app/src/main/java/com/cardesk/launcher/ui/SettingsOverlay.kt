@@ -4690,6 +4690,7 @@ class SettingsOverlay(
                 preview = com.cardesk.launcher.ui.widget.LyricScalePreviewView(context).apply {
                     layout = curLayout
                     scale = prefs.sceneLyricScalePct / 100f
+                    lineGapScale = prefs.sceneLyricLineGapPct / 100f
                     alpha = if (prefs.sceneLyricEnabled) 1f else 0.35f
                     lyricLines = lyricPreviewLines?.invoke(curLayout)
                         ?: com.cardesk.launcher.ui.widget.LyricScalePreviewView.defaultLines(curLayout)
@@ -4701,6 +4702,13 @@ class SettingsOverlay(
                     prefs.sceneLyricScalePct = v
                     logSettingDebug("scene_lyric_scale_pct", "首页中央歌词字号", from, v)
                     preview?.scale = v / 100f
+                    onSceneLyricChanged?.invoke()
+                }
+                sliderRow("行间距", prefs.sceneLyricLineGapPct, 50, 200, "%", step = 10) { v ->
+                    val from = prefs.sceneLyricLineGapPct
+                    prefs.sceneLyricLineGapPct = v
+                    logSettingDebug("scene_lyric_line_gap_pct", "首页中央歌词行间距", from, v)
+                    preview?.lineGapScale = v / 100f
                     onSceneLyricChanged?.invoke()
                 }
                 positionNoteView = note(
@@ -5251,6 +5259,22 @@ class SettingsOverlay(
         quickAppsBody()
 
         section("外观")
+        chipRow(
+            "Dock 样式",
+            listOf("经典玻璃", "通透极简"),
+            if (prefs.dockStyle == com.cardesk.launcher.core.Prefs.DOCK_STYLE_MINIMAL) 1 else 0,
+        ) { idx ->
+            val from = prefs.dockStyle
+            val to = if (idx == 1) {
+                com.cardesk.launcher.core.Prefs.DOCK_STYLE_MINIMAL
+            } else {
+                com.cardesk.launcher.core.Prefs.DOCK_STYLE_CLASSIC
+            }
+            prefs.dockStyle = to
+            com.cardesk.launcher.ui.shell.DockBarView.refreshAll(context)
+            com.cardesk.launcher.core.dock.GlobalDockService.refreshVisibility()
+            logSetting(com.cardesk.launcher.core.Prefs.KEY_DOCK_STYLE, "Dock 样式", from, to)
+        }
         // Dock 紧贴屏幕底部，圆角只作用在上面两个角；拖动时桌面/全局 Dock 实时重绘。
         sliderRow("Dock 圆角", prefs.dockCornerRadius, 0, 52, " px") {
             val from = prefs.dockCornerRadius
@@ -6753,6 +6777,9 @@ class SettingsOverlay(
      * 商业用途需作者书面授权，分发须保留版权声明、`Required Notice` 与 `LICENSE` 文件。
      */
     private fun pageAbout() {
+        section("交流反馈")
+        feedbackGroupCard()
+
         section("开源信息")
         kvRow("项目名称", "CarDesk · 车控桌面", true)
         kvRow("源码仓库", REPO_URL_TEXT, true)
@@ -6777,6 +6804,81 @@ class SettingsOverlay(
             val text = value ?: "读不到"
             vinRow.post { vinRow.text = text }
         }
+    }
+
+    /** 交流反馈群图文卡片：左侧白底入群二维码，右侧群信息与一键复制群号按钮。 */
+    private fun feedbackGroupCard() {
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = Ui.round(Skin.CHIP_FILL, CARD_RADIUS, 1f, Skin.CHIP_STROKE)
+            setPadding(24, 22, 24, 22)
+        }
+        val qrFrame = FrameLayout(context).apply {
+            background = Ui.round(0xFFFFFFFF.toInt(), 18f)
+            setPadding(10, 10, 10, 10)
+        }
+        val qrView = android.widget.ImageView(context).apply {
+            setImageResource(com.cardesk.launcher.R.drawable.qq_group_qr)
+            scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+            contentDescription = "CarDesk 交流反馈群入群二维码"
+        }
+        qrFrame.addView(qrView, FrameLayout.LayoutParams(180, 180))
+        card.addView(qrFrame, LinearLayout.LayoutParams(200, 200))
+
+        val info = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        info.addView(
+            Ui.text(context, QQ_GROUP_NAME, 24f, pal.text, bold = true),
+            LinearLayout.LayoutParams(-1, -2),
+        )
+        info.addView(
+            Ui.text(context, "QQ 群号：$QQ_GROUP_NUMBER", 20f, Skin.ACCENT, bold = true),
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = 8 },
+        )
+        info.addView(
+            Ui.text(
+                context,
+                "遇到问题、功能建议或抢先体验开发版，欢迎使用手机 QQ 扫描左侧二维码入群交流。",
+                17f,
+                pal.textDim,
+            ).apply { setLineSpacing(6f, 1f) },
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = 10 },
+        )
+        val copyBtn = Ui.text(context, "复制群号", 17f, Skin.ACCENT_INK, bold = true).apply {
+            gravity = Gravity.CENTER
+            setPadding(26, 8, 26, 8)
+            background = Skin.solid(Skin.ACCENT, PILL)
+            isClickable = true
+            setOnClickListener { copyQqGroupNumber() }
+        }
+        info.addView(
+            copyBtn,
+            LinearLayout.LayoutParams(-2, 46).apply { topMargin = 16 },
+        )
+        card.addView(
+            info,
+            LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = 28 },
+        )
+        hostCol.addView(
+            card,
+            LinearLayout.LayoutParams(-1, -2).apply {
+                topMargin = 6
+                bottomMargin = 12
+            },
+        )
+    }
+
+    /** 复制交流反馈 QQ 群号到剪贴板并提示。 */
+    private fun copyQqGroupNumber() {
+        runCatching {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+            cm?.setPrimaryClip(android.content.ClipData.newPlainText("CarDesk 交流反馈群", QQ_GROUP_NUMBER))
+        }
+        Toast.makeText(context, "QQ 群号 $QQ_GROUP_NUMBER 已复制", Toast.LENGTH_SHORT).show()
+        Logx.event(LogTags.SETTING, "复制交流反馈群号", "group" to QQ_GROUP_NUMBER)
     }
 
     /** 一组段落：每条单独一段，行距比 [note] 松一点，长文本读起来不挤。 */
@@ -6882,6 +6984,10 @@ class SettingsOverlay(
 
         /** 组标题行高。 */
         const val GROUP_LABEL_H = 20
+
+        /** 交流反馈 QQ 群名称与群号（与 README / 更新弹窗口径一致）。 */
+        const val QQ_GROUP_NAME = "CarDesk 交流反馈群"
+        const val QQ_GROUP_NUMBER = "170220182"
 
         /** 组间间距（画板口径 16）。 */
         const val GROUP_GAP = 16
