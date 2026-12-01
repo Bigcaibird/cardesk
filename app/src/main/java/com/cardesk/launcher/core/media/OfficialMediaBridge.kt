@@ -85,6 +85,9 @@ object OfficialMediaBridge {
     /** 选中会话消失了，先等 2.5s 再清空来源（防「暂停时会话销毁」把仪表闪一下）。 */
     private const val EMPTY_SOURCE_DELAY_MS = 2_500L
 
+    /** 车机自带音源退出后的重新注册防抖（防爱趣听切歌/缓冲瞬间 150ms 空窗触发误抢占）。 */
+    private const val NATIVE_RECOVER_DELAY_MS = 2_500L
+
     /** 进度上报最短间隔（原车不需要 200ms 那么勤，太密会占满它的 Binder 线程）。 */
     private const val PROGRESS_INTERVAL_MS = 1_000L
 
@@ -282,6 +285,10 @@ object OfficialMediaBridge {
     @Volatile
     private var waitingForSource = false
 
+    /** 原生音源刚退出时的重新注册冷却截止时间（elapsedRealtime）；三方真实开播时可提前结束。 */
+    @Volatile
+    private var nativeYieldCooldownUntil = 0L
+
     /** 防误清空：选中会话消失后延迟清来源（暂停时车机 App 会销毁会话）。 */
     private val emptySource = Runnable {
         waitingForSource = false
@@ -289,6 +296,19 @@ object OfficialMediaBridge {
         broadcastSample = Sample.EMPTY
         sample = Sample.EMPTY
         if (running) worker.execute { publish(Sample.EMPTY) }
+    }
+
+    /** 车机自带音源稳定退出 2.5s 后再恢复注册，避免爱趣听切歌缓冲瞬间误抢占。 */
+    private val recoverFromNative = Runnable {
+        nativeYieldCooldownUntil = 0L
+        if (running && !nativeSourcePlaying) {
+            worker.execute {
+                if (running && !nativeSourcePlaying && !registered && apiReady) {
+                    register()
+                    publish(sample)
+                }
+            }
+        }
     }
 
     /** 桥是否在运行（tracker 用它决定要不要每 tick 采样）。 */
@@ -327,6 +347,8 @@ object OfficialMediaBridge {
         running = false
         generation++
         cancelEmptySource()
+        runCatching { main.removeCallbacks(recoverFromNative) }
+        nativeYieldCooldownUntil = 0L
         waitingForSource = false
         sample = Sample.EMPTY
         sessionSample = Sample.EMPTY
@@ -388,16 +410,37 @@ object OfficialMediaBridge {
     }
 
     /**
-     * 同步「车机自带音源（爱趣听一类）是不是正在放」（第一百三十五轮）。
+     * 同步「车机自带音源（爱趣听一类）是不是活跃」（第一百三十五轮；修复：活跃时主动注销让出方控）。
      *
-     * 由 [MusicSessionTracker] 每轮重扫时调。正在放的时候我们**不 claim** ——
-     * `SessionBridge.pushToMediaCenter` 也是这么干的
-     * （`isNativeSystemMediaSource(pkg)` → skip），别去打断用户正在听的电台。
+     * 由 [MusicSessionTracker] 在会话绑定/重扫时同步。
+     * - 变为 `true` 时：**主动 `unregister`**，让原车 `MediaCenterServiceManager` 把
+     *   `mCurrentMusicClient` 恢复回默认客户端（爱趣听 `com.tencent.wecarflow`）并恢复栈顶包名；
+     * - 变为 `false` 时：若桥仍在运行且 Binder 就绪，重新注册并在需要时 claim 三方在线播放器。
      */
     fun setNativeSourcePlaying(playing: Boolean) {
         if (playing == nativeSourcePlaying) return
         nativeSourcePlaying = playing
         Logx.i(LogTags.MEDIA, "OEM 媒体桥车机自带音源播放态已更新", "playing" to playing)
+        if (!running) return
+        if (playing) {
+            runCatching { main.removeCallbacks(recoverFromNative) }
+            nativeYieldCooldownUntil = 0L
+            worker.execute {
+                if (!running || !nativeSourcePlaying) return@execute
+                if (registered) {
+                    Logx.i(LogTags.MEDIA, "OEM 媒体桥：车机自带音源活跃，主动注销并让出方控")
+                    release()
+                }
+                reason = "车机自带音源使用中，已让出方控"
+                notifyChanged()
+            }
+        } else {
+            nativeYieldCooldownUntil = SystemClock.elapsedRealtime() + NATIVE_RECOVER_DELAY_MS
+            runCatching {
+                main.removeCallbacks(recoverFromNative)
+                main.postDelayed(recoverFromNative, NATIVE_RECOVER_DELAY_MS)
+            }
+        }
     }
 
     /**
@@ -768,11 +811,15 @@ object OfficialMediaBridge {
 
     /** 注册成在线音乐源（幂等）。 */
     private fun register() {
+        if (nativeSourcePlaying) {
+            reason = "车机自带音源使用中，已让出方控"
+            return
+        }
         // 第128轮：**不再要求有样本**。
         // 「有没有歌名」与「能不能注册」是两件事 —— 卡住注册就等于
         // 原车永远不把方向盘方控交给我们（真车诊断包：bound=true 但
         // registered=false，callbackCount=0，registerMusic 一次都没被调用过）。
-        if (!MediaBridgePolicy.shouldRegister(running, apiReady, registered) || api == null) return
+        if (!MediaBridgePolicy.shouldRegister(running, apiReady, registered, nativeSourcePlaying) || api == null) return
         try {
             token = invoke("registerMusic", wireClient)
             registered = token != null
@@ -866,9 +913,26 @@ object OfficialMediaBridge {
     private fun publish(next: Sample) {
         if (!running) return
         if (!initialized) initialize()
+        if (nativeSourcePlaying) {
+            if (registered) {
+                Logx.i(LogTags.MEDIA, "OEM 媒体桥：同步时检测到车机自带音源活跃，主动注销让出方控")
+                release()
+            }
+            reason = "车机自带音源使用中，已让出方控"
+            return
+        }
         // 注册**不依赖样本**：先把「我是一个在线音乐源」这件事告诉原车，
         // 原车才把方向盘方控交给我们（第128轮）。
-        if (!registered && apiReady) register()
+        // 若刚从车机自带音源切出且三方并未实际开播，等待防抖窗口结束再注册（防爱趣听切歌瞬间误抢占）。
+        if (!registered && apiReady) {
+            if (next.playing) {
+                nativeYieldCooldownUntil = 0L
+                runCatching { main.removeCallbacks(recoverFromNative) }
+                register()
+            } else if (SystemClock.elapsedRealtime() >= nativeYieldCooldownUntil) {
+                register()
+            }
+        }
         if (!registered) return
         if (!next.available) {
             // 没有样本（第128轮）：**不注销**。
@@ -877,7 +941,7 @@ object OfficialMediaBridge {
             // 现在只把播放态报成「没在放」，歌名/仪表等拿到广播再说。
             if (lastPlaying || playbackAccepted) {
                 runCatching {
-                    playbackAccepted = (invoke("updateMusicPlaybackState", token, 0) as? Boolean) == true
+                    playbackAccepted = (invoke("updateMusicPlaybackState", token, wirePlayback) as? Boolean) == true
                 }
                 lastPlaying = false
                 lastTrack = ""
@@ -974,6 +1038,26 @@ object OfficialMediaBridge {
             "onPrevious" -> dispatch("previous")
             "onPlay" -> dispatch("play")
             "onPause" -> dispatch("pause")
+            "onMediaCenterFocusChanged" -> {
+                val owner = args?.firstOrNull() as? String
+                val selfPkg = context?.packageName
+                if (!owner.isNullOrBlank() && owner != selfPkg) {
+                    Logx.i(LogTags.MEDIA, "OEM 媒体桥：焦点被其他音源接管", "owner" to owner)
+                    claimTarget = ""
+                    playClaimed = false
+                    if (MediaBridgePolicy.isNativeSource(owner)) {
+                        worker.execute {
+                            if (running && registered) {
+                                Logx.i(LogTags.MEDIA, "OEM 媒体桥：原车自带音源接管焦点，主动注销让出方控", "owner" to owner)
+                                release()
+                                reason = "车机自带音源使用中，已让出方控"
+                                notifyChanged()
+                            }
+                        }
+                    }
+                }
+                null
+            }
             "onSourceSelected" -> (args != null && args.isNotEmpty() &&
                 (args[0] as? Number)?.toInt() == ONLINE && dispatch("play"))
             else -> defaultValue(method.returnType)
@@ -1024,6 +1108,20 @@ object OfficialMediaBridge {
      */
     private fun dispatch(action: String): Boolean {
         if (!running) return false
+        if (nativeSourcePlaying) {
+            Logx.i(
+                LogTags.MEDIA, "OEM 方控回调：车机自带音源活跃，忽略并让出方控",
+                "action" to action, "controlTarget" to controlTarget,
+            )
+            worker.execute {
+                if (running && registered) {
+                    release()
+                    reason = "车机自带音源使用中，已让出方控"
+                    notifyChanged()
+                }
+            }
+            return false
+        }
         // 第128轮：目标不再要求「有样本」。
         // 有歌名时用歌名的来源；没有歌名时用「用户选的媒体源」当兜底目标。
         val source = MediaBridgePolicy.controlTargetFor(sample.source, controlTarget)

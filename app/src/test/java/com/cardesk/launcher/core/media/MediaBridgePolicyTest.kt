@@ -353,6 +353,77 @@ class MediaBridgePolicyTest {
         assertFalse(MediaBridgePolicy.hasNativeSourcePlaying(emptyList()))
         // 空包名不算（那是「没有会话」，不是「车机自带音源在放」）
         assertFalse(MediaBridgePolicy.hasNativeSourcePlaying(listOf("")))
+        // 原车 mediacenter 壳会话不算真实自带播放器
+        assertFalse(MediaBridgePolicy.hasNativeSourcePlaying(listOf("ecarx.xsf.mediacenter")))
+    }
+
+    @Test
+    fun isNativeSource_identifiesAiqutingAndNativePlayersExcludingMediaCenterShell() {
+        assertTrue(MediaBridgePolicy.isNativeSource("com.tencent.wecarflow"))
+        assertTrue(MediaBridgePolicy.isNativeSource("com.ecarx.multimedia"))
+        assertTrue(MediaBridgePolicy.isNativeSource("com.android.bluetooth"))
+        assertFalse(MediaBridgePolicy.isNativeSource("ecarx.xsf.mediacenter"))
+        assertFalse(MediaBridgePolicy.isNativeSource("com.tencent.qqmusiccar"))
+        assertFalse(MediaBridgePolicy.isNativeSource("com.netease.cloudmusic.iot"))
+        assertFalse(MediaBridgePolicy.isNativeSource("com.luna.music.car"))
+        assertFalse(MediaBridgePolicy.isNativeSource(""))
+        assertFalse(MediaBridgePolicy.isNativeSource(null))
+    }
+
+    @Test
+    fun shouldRegister_blockedWhenNativeSourceIsActive() {
+        assertFalse(
+            MediaBridgePolicy.shouldRegister(
+                running = true,
+                apiReady = true,
+                registered = false,
+                nativeSourcePlaying = true,
+            ),
+        )
+    }
+
+    @Test
+    fun shouldYieldToNative_yieldsForPlayingBoundOrLockedAiquting() {
+        // 爱趣听正在出声 → 让出
+        assertTrue(
+            MediaBridgePolicy.shouldYieldToNative(
+                playingPackages = listOf("com.tencent.wecarflow"),
+                activeSessionPkg = null,
+                lockedPkg = "com.tencent.qqmusiccar",
+            ),
+        )
+        // 爱趣听刚暂停（未出声但仍为当前绑定会话）→ 继续让出，不能抢回 MediaCenter
+        assertTrue(
+            MediaBridgePolicy.shouldYieldToNative(
+                playingPackages = emptyList(),
+                activeSessionPkg = "com.tencent.wecarflow",
+                lockedPkg = "com.tencent.qqmusiccar",
+            ),
+        )
+        // 用户显式选中多媒体（锁定爱趣听）→ 让出
+        assertTrue(
+            MediaBridgePolicy.shouldYieldToNative(
+                playingPackages = emptyList(),
+                activeSessionPkg = null,
+                lockedPkg = "com.tencent.wecarflow",
+            ),
+        )
+        // 仅存在 mediacenter 壳会话 + 三方播放器 → 不让出
+        assertFalse(
+            MediaBridgePolicy.shouldYieldToNative(
+                playingPackages = listOf("com.tencent.qqmusiccar"),
+                activeSessionPkg = "ecarx.xsf.mediacenter",
+                lockedPkg = "com.tencent.qqmusiccar",
+            ),
+        )
+        // 切回三方在线播放器（无原生音源活跃）→ 不让出，允许重新注册与接管
+        assertFalse(
+            MediaBridgePolicy.shouldYieldToNative(
+                playingPackages = listOf("com.netease.cloudmusic.iot"),
+                activeSessionPkg = "com.netease.cloudmusic.iot",
+                lockedPkg = "com.netease.cloudmusic.iot",
+            ),
+        )
     }
 
     @Test

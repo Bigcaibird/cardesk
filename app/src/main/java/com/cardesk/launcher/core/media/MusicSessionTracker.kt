@@ -992,8 +992,8 @@ class MusicSessionTracker private constructor() {
         }
         // 排障场景：确认 2.5s 周期重扫确实在跑（若计数不涨，说明扫描线程被卡住）
         Logx.d(LogTags.MEDIA, "周期重扫", "count" to rescanCount, "sessions" to controllers.size)
-        syncControlTarget(ctx)
         reconcile(controllers)
+        syncControlTarget(ctx)
     }
 
     /**
@@ -1038,10 +1038,16 @@ class MusicSessionTracker private constructor() {
     private fun nativeSourcePlaying(): Boolean {
         // 第202轮：只看**真的在放**的会话（位置在推进）。
         // 僵尸会话（自报 PLAYING、位置不动）不该让我们放弃 claim。
+        // 修复：除了正在出声的车机自带音源外，当前已绑定会话或用户显式锁定包为车机自带音源
+        // （例如爱趣听正在播或刚暂停、或选择了「多媒体」）时，同样应让出 MediaCenter 控制权。
         val playing = records.values
             .filter { it.audible }
             .map { it.pkg }
-        return MediaBridgePolicy.hasNativeSourcePlaying(playing)
+        return MediaBridgePolicy.shouldYieldToNative(
+            playingPackages = playing,
+            activeSessionPkg = controller?.packageName,
+            lockedPkg = lockedPkg,
+        )
     }
 
     private fun reconcile(controllers: List<MediaController>) {
@@ -1947,6 +1953,7 @@ class MusicSessionTracker private constructor() {
             return
         }
         Logx.i(LogTags.MEDIA, "OEM 媒体桥启用，开始注册到原车媒体中心")
+        OfficialMediaBridge.setNativeSourcePlaying(nativeSourcePlaying())
         OfficialMediaBridge.start(ctx, mediaBridgeCommands) { onBridgeChanged() }
     }
 
@@ -1971,6 +1978,7 @@ class MusicSessionTracker private constructor() {
         }
         bridgeEnabled = true
         Logx.i(LogTags.MEDIA, "OEM 媒体桥启用（设置页切换，即时生效），开始注册到原车媒体中心")
+        OfficialMediaBridge.setNativeSourcePlaying(nativeSourcePlaying())
         OfficialMediaBridge.start(ctx, mediaBridgeCommands) { onBridgeChanged() }
         // 新注册的桥手上还没有任何播放信息，先推一帧当前会话，仪表不用等下一个 tick
         main.post { syncBridge(force = true) }
@@ -1997,6 +2005,7 @@ class MusicSessionTracker private constructor() {
      */
     private fun syncBridge(force: Boolean = false) {
         if (!bridgeEnabled) return
+        OfficialMediaBridge.setNativeSourcePlaying(nativeSourcePlaying())
         val now = SystemClock.uptimeMillis()
         val playing = controller?.playbackState?.state == PlaybackState.STATE_PLAYING
         if (!force && playing == bridgeLastPushPlaying && now - bridgeLastPushAt < BRIDGE_PUSH_MS) return
