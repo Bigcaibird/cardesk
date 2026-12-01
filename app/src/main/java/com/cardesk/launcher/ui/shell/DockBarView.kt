@@ -322,12 +322,16 @@ class DockBarView(context: Context) : View(context) {
     private var itemOrder: List<String> = runCatching { Prefs(context).dockOrder }.getOrDefault(DockOrder.DEFAULT)
     private var lastSlots: List<DockOrder.Slot> = emptyList()
 
-    // —— 自定义拖动排序状态 ——
+    // —— 自定义拖动排序与增删状态 ——
     private var draggingId: String? = null
     private var dragTouchOffsetX = 0f
     private var dragPointerX = 0f
     private var dragSlotWidth = 0f
     private var dragChanged = false
+    private val reorderDeleteHits = LinkedHashMap<String, RectF>()
+    private var pendingDeleteId: String? = null
+    private var pendingDeleteDownX = 0f
+    private var pendingDeleteDownY = 0f
 
     private val reorderStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -342,9 +346,9 @@ class DockBarView(context: Context) : View(context) {
     /** 当前按钮顺序（供单测与日志核对）。 */
     fun currentOrder(): List<String> = itemOrder
 
-    /** 仅用于单测或外部同步设置顺序。 */
+    /** 仅用于单测或外部同步设置顺序（保留增删子集）。 */
     fun applyOrder(order: List<String>) {
-        itemOrder = DockOrder.normalize(order)
+        itemOrder = DockOrder.sanitize(order)
         invalidate()
     }
 
@@ -423,10 +427,12 @@ class DockBarView(context: Context) : View(context) {
 
         drawBackdrop(canvas, w, h)
         hit.clear()
+        reorderDeleteHits.clear()
 
         val slots = DockOrder.layout(itemOrder, w)
         lastSlots = slots
         val activeDrag = if (reorderMode) draggingId else null
+        val canDelete = reorderMode && slots.size > 1
 
         // 先画其余控件（若正在拖动某个控件，先在其目标位画半透明占位框）
         for (slot in slots) {
@@ -442,6 +448,12 @@ class DockBarView(context: Context) : View(context) {
             if (reorderMode) {
                 reorderStroke.color = CardStyle.scaleAlpha(Skin.ACCENT, 0.55f)
                 canvas.drawRoundRect(RectF(slot.left - 2f, cy - 40f, slot.right + 2f, cy + 40f), 20f, 20f, reorderStroke)
+                if (canDelete) {
+                    val bx = (slot.right - 2f).coerceAtMost(w - 16f)
+                    val by = (cy - 36f).coerceAtLeast(16f)
+                    drawDeleteBadge(canvas, bx, by)
+                    reorderDeleteHits[slot.id] = RectF(bx - 22f, by - 22f, bx + 22f, by + 22f)
+                }
             }
         }
 
@@ -457,6 +469,18 @@ class DockBarView(context: Context) : View(context) {
             canvas.drawRoundRect(RectF(dragLeft - 2f, cy - 40f, dragLeft + dragW + 2f, cy + 40f), 22f, 22f, dragHighlightStroke)
             canvas.restore()
         }
+    }
+
+    /** 编辑态每个控件右上角的红色圆形「×」删除角标。 */
+    private fun drawDeleteBadge(canvas: Canvas, cx: Float, cy: Float) {
+        fill.color = 0xFFE53935.toInt()
+        canvas.drawCircle(cx, cy, 13f, fill)
+        stroke.color = 0xFFFFFFFF.toInt()
+        stroke.strokeWidth = 2.4f
+        stroke.strokeCap = Paint.Cap.ROUND
+        val arm = 4.6f
+        canvas.drawLine(cx - arm, cy - arm, cx + arm, cy + arm, stroke)
+        canvas.drawLine(cx + arm, cy - arm, cx - arm, cy + arm, stroke)
     }
 
     /** 按控件 ID 在指定水平区域绘制对应按钮或控件。 */
@@ -545,25 +569,13 @@ class DockBarView(context: Context) : View(context) {
     }
 
     /**
-     * 首页键（画板：72×72 圆角 20，accent-soft 底 + accent 房子）
-     *
-     * 当前页高亮：`activePage == 0` 时是 accent-soft 底 + accent 图标；
-     * 不在首页时降为普通玻璃底 + 弱色图标 —— 高亮语义（原先由
-     * `Skin.ACCENT_LIGHT` 描边表达）保持不变，只是换成画板的「块状高亮」。
+     * 首页键（裸图标，无胶囊底板；当前页为首页时用强调色高亮图标）。
      */
     private fun drawHome(canvas: Canvas, left: Float, cy: Float) {
         val size = HOME_SIZE
         val active = activePage == 0
         val tile = RectF(left, cy - size / 2f, left + size, cy + size / 2f)
         withPress(canvas, "home", tile.centerX(), cy) {
-            Glass.card(
-                canvas, tile, HOME_RADIUS,
-                // 第三百二十四轮：高亮底用「强调色叠在玻璃面上」的实心底
-                // （直接用 ACCENT_SOFT 会被深色壁纸糊成黑块，与画板不符）。
-                if (active) Skin.ACCENT_SOFT_TILE else Skin.surfaceStrong,
-                shadow = false, sheen = true, stroke = Skin.GLASS_STROKE,
-                offsetY = dockGlassOffsetY(),
-            )
             stroke.color = if (active) Skin.ACCENT else Skin.TEXT_SOFT
             stroke.strokeWidth = 2.6f
             HomeHouseIcon.draw(canvas, tile.centerX(), cy, HOME_ICON_UNIT, stroke)
@@ -573,22 +585,11 @@ class DockBarView(context: Context) : View(context) {
     }
 
     /**
-     * 「应用」键（网格图标）。
-     *
-     * 画板上非活跃态是**裸图标**（无底板），所以底板只在抽屉打开
-     * （[appsOpen] = true）时出现 —— 状态反馈不能因为去了底板就丢掉。
+     * 「应用」键（裸 3×3 宫格图标，无胶囊底板；抽屉打开时用强调色高亮图标）。
      */
     private fun drawApps(canvas: Canvas, cx: Float, cy: Float) {
         val active = appsOpen
         withPress(canvas, "apps", cx, cy) {
-            if (active) {
-                val tile = RectF(cx - NAV_TILE / 2f, cy - NAV_TILE / 2f, cx + NAV_TILE / 2f, cy + NAV_TILE / 2f)
-                Glass.card(
-                    canvas, tile, HOME_RADIUS, Skin.ACCENT_SOFT_TILE,
-                    shadow = false, sheen = true, stroke = Skin.GLASS_STROKE,
-                    offsetY = dockGlassOffsetY(),
-                )
-            }
             fill.color = if (active) Skin.ACCENT else Skin.TEXT_SOFT
             // 3×3 宫格：每格 12×12、间距 6 —— 总宽 48，落在 72 的键面里。
             for (row in 0..2) for (col in 0..2) {
@@ -668,8 +669,6 @@ class DockBarView(context: Context) : View(context) {
 
     private fun drawMediaCard(canvas: Canvas, left: Float, top: Float, w: Float, h: Float) {
         val cy = top + h / 2f
-        r.set(left, top, left + w, top + h)
-        Glass.card(canvas, r, MEDIA_RADIUS, Skin.surfaceStrong, shadow = false, sheen = true, stroke = Skin.GLASS_STROKE, offsetY = dockGlassOffsetY())
 
         // —— 封面（56×56，圆角 14）——
         val coverTop = cy - COVER_SIZE / 2f
@@ -738,11 +737,9 @@ class DockBarView(context: Context) : View(context) {
             canvas.restore()
         }
 
-        // —— 播放暂停键：白色实心圆 Ø64（唯一的一枚键，居右、刻意左移留白）——
+        // —— 播放暂停键：裸图标（去除圆形底板，保持原命中区与图标大小）——
         val playCx = left + w - MEDIA_PLAY_FROM_RIGHT
         withPress(canvas, "play", playCx, cy) {
-            fill.color = Skin.surfaceStrong
-            canvas.drawCircle(playCx, cy, PLAY_BTN / 2f, fill)
             fill.color = Skin.TEXT
             if (mediaPlaying) {
                 // 暂停：两根竖条（第三百三十轮按用户「圆环不动、只放大里面的图标」：
@@ -809,7 +806,6 @@ class DockBarView(context: Context) : View(context) {
      */
     private fun drawTempPill(canvas: Canvas, left: Float, cy: Float, w: Float, passenger: Boolean) {
         val rect = RectF(left, cy - TEMP_PILL_H / 2f, left + w, cy + TEMP_PILL_H / 2f)
-        Glass.card(canvas, rect, TEMP_PILL_RADIUS, Skin.surfaceStrong, shadow = false, sheen = true, stroke = Skin.GLASS_STROKE, offsetY = dockGlassOffsetY())
 
         val cx = rect.centerX()
         val state = hvac
@@ -919,10 +915,8 @@ class DockBarView(context: Context) : View(context) {
         val on = level > 0 || auto
         val cx = left + size / 2f
         val cy = top + size / 2f
-        val rect = RectF(left, top, left + size, top + size)
 
         withPress(canvas, "fan", cx, cy) {
-            Glass.card(canvas, rect, FAN_RADIUS, Skin.surfaceStrong, shadow = false, sheen = true, stroke = Skin.GLASS_STROKE, offsetY = dockGlassOffsetY())
             val glyphColor = if (on) Skin.ACCENT else Skin.TEXT_SOFT
             val pulse = fanPulse.scale
             canvas.save()
@@ -997,12 +991,6 @@ class DockBarView(context: Context) : View(context) {
     private fun drawClimateChip(canvas: Canvas, left: Float, cy: Float, w: Float, label: String, active: Boolean) {
         val rect = RectF(left, cy - CLIMATE_CHIP_H / 2f, left + w, cy + CLIMATE_CHIP_H / 2f)
         withPress(canvas, label, rect.centerX(), cy) {
-            Glass.card(
-                canvas, rect, CLIMATE_CHIP_RADIUS,
-                Skin.surfaceStrong,
-                shadow = false, sheen = true, stroke = Skin.GLASS_STROKE,
-                offsetY = dockGlassOffsetY(),
-            )
             text.textAlign = Paint.Align.CENTER
             text.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             text.textSize = 17f
@@ -1038,16 +1026,10 @@ class DockBarView(context: Context) : View(context) {
     }
 
     private fun drawRightKey(canvas: Canvas, cx: Float, cy: Float, key: String) {
-        val half = RIGHT_KEY / 2f
-        val rect = RectF(cx - half, cy - half, cx + half, cy + half)
         withPress(canvas, key, cx, cy) {
-            // 快捷槽里已经配了应用 → 只画应用图标本身（不套底板，让应用自己的颜色说话）；
-            // 空槽 / 功能键 → 玻璃方块底。
+            // 去除胶囊底板，所有右侧功能键与快捷槽统一只保留图标。
             val quick = if (key.startsWith("quick")) quickApps.getOrNull(key.removePrefix("quick").toIntOrNull() ?: 0) else null
             val hasIcon = quick?.icon != null
-            if (!hasIcon) {
-                Glass.card(canvas, rect, RIGHT_RADIUS, Skin.surfaceStrong, shadow = false, sheen = true, stroke = Skin.GLASS_STROKE, offsetY = dockGlassOffsetY())
-            }
             when {
                 hasIcon -> drawAppIcon(canvas, quick!!.icon!!, cx, cy, RIGHT_KEY - 16f)
                 quick != null && quick.pkg.isNotEmpty() -> {
@@ -1340,13 +1322,23 @@ class DockBarView(context: Context) : View(context) {
         invalidate()
     }
 
-    /** 编辑排序模式下的触摸处理：按住任意控件左右拖动实时换位，抬手持久化并同步全部 Dock 实例。 */
+    /** 编辑自定义模式下的触摸处理：点击右上角 × 删除，按住控件主体左右拖动换位。 */
     private fun handleReorderTouch(event: MotionEvent): Boolean {
         val x = event.x
+        val y = event.y
         val w = width.toFloat().takeIf { it > 0f } ?: DESIGN_W
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
+                val delHit = reorderDeleteHits.entries.firstOrNull { (_, rect) -> rect.contains(x, y) }?.key
+                if (delHit != null) {
+                    pendingDeleteId = delHit
+                    pendingDeleteDownX = x
+                    pendingDeleteDownY = y
+                    draggingId = null
+                    return true
+                }
+                pendingDeleteId = null
                 val slots = lastSlots.ifEmpty { DockOrder.layout(itemOrder, w) }
                 val target = slots.firstOrNull { x in (it.left - 6f)..(it.right + 6f) } ?: return true
                 draggingId = target.id
@@ -1359,6 +1351,14 @@ class DockBarView(context: Context) : View(context) {
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
+                if (pendingDeleteId != null) {
+                    val dx = x - pendingDeleteDownX
+                    val dy = y - pendingDeleteDownY
+                    if (dx * dx + dy * dy > 18f * 18f) {
+                        pendingDeleteId = null
+                    }
+                    return true
+                }
                 val id = draggingId ?: return true
                 dragPointerX = x
                 val dragW = dragSlotWidth.takeIf { it > 0f } ?: DockOrder.widthOf(id)
@@ -1376,6 +1376,15 @@ class DockBarView(context: Context) : View(context) {
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 parent?.requestDisallowInterceptTouchEvent(false)
+                val delId = pendingDeleteId
+                pendingDeleteId = null
+                if (delId != null && event.actionMasked == MotionEvent.ACTION_UP) {
+                    val hitRect = reorderDeleteHits[delId]
+                    if (hitRect != null && hitRect.contains(x, y)) {
+                        removeItem(context, delId)
+                    }
+                    return true
+                }
                 val id = draggingId
                 val changed = dragChanged
                 draggingId = null
@@ -1875,6 +1884,10 @@ class DockBarView(context: Context) : View(context) {
             Logx.event(LogTags.DOCK, "Dock 排序编辑态切换", "enabled" to enabled)
         }
 
+        /** 顺序或增删变更后的实时回调（供自定义浮层刷新「可添加」列表）。 */
+        @Volatile
+        var onOrderChanged: ((List<String>) -> Unit)? = null
+
         /** 顺序变更后刷新全部活着的 DockBarView 实例（桌面 Dock + 全局 Dock）。 */
         fun refreshOrderAll(context: Context) {
             val order = runCatching { Prefs(context.applicationContext).dockOrder }.getOrDefault(DockOrder.DEFAULT)
@@ -1883,6 +1896,45 @@ class DockBarView(context: Context) : View(context) {
                 v.itemOrder = order
                 v.invalidate()
             }
+            onOrderChanged?.invoke(order)
+        }
+
+        /** 删除 Dock 上指定的按键/控件并持久化，剩余项均匀间隔铺满整条 Dock。 */
+        fun removeItem(context: Context, id: String): List<String> {
+            val prefs = Prefs(context.applicationContext)
+            val current = runCatching { prefs.dockOrder }.getOrDefault(DockOrder.DEFAULT)
+            val next = DockOrder.remove(current, id)
+            if (next != current) {
+                runCatching { prefs.dockOrder = next }
+                Logx.event(
+                    LogTags.DOCK,
+                    "删除 Dock 控件",
+                    "id" to id,
+                    "remaining" to next.size,
+                    "order" to next.joinToString(","),
+                )
+                refreshOrderAll(context)
+            }
+            return next
+        }
+
+        /** 添加一个按键/控件到 Dock 末尾并持久化，所有项重新均匀间隔铺满整条 Dock。 */
+        fun addItem(context: Context, id: String): List<String> {
+            val prefs = Prefs(context.applicationContext)
+            val current = runCatching { prefs.dockOrder }.getOrDefault(DockOrder.DEFAULT)
+            val next = DockOrder.add(current, id)
+            if (next != current) {
+                runCatching { prefs.dockOrder = next }
+                Logx.event(
+                    LogTags.DOCK,
+                    "添加 Dock 控件",
+                    "id" to id,
+                    "total" to next.size,
+                    "order" to next.joinToString(","),
+                )
+                refreshOrderAll(context)
+            }
+            return next
         }
 
         /** 恢复默认 Dock 顺序并落盘，同时刷新所有实例。 */

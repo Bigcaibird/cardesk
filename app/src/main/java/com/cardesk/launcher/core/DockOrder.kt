@@ -57,6 +57,9 @@ object DockOrder {
 
     private val VALID_SET: Set<String> = DEFAULT.toSet()
 
+    /** v2 前缀：显式保存用户自定义子集（允许删减按键/控件，不再强制补齐缺失项）。 */
+    const val CUSTOM_PREFIX = "v2:"
+
     /** 设计坐标系基准宽与左右留白。 */
     const val DESIGN_W = 1920f
     const val BASE_PAD_X = 28f
@@ -81,7 +84,43 @@ object DockOrder {
         else -> 72f
     }
 
-    /** 规整顺序：去空、去重、过滤未知 ID，缺失项按默认顺序补齐，保证永远恰好 17 项。 */
+    /** 控件/按键的中文名称（编辑态「可添加」面板与日志展示用）。 */
+    fun labelOf(id: String): String = when (id) {
+        ITEM_BACK -> "返回"
+        ITEM_HOME -> "首页"
+        ITEM_APPS -> "应用"
+        ITEM_SPLIT -> "分屏"
+        ITEM_360 -> "360环影"
+        ITEM_MEDIA -> "媒体卡片"
+        ITEM_POWER -> "空调电源"
+        ITEM_TEMP_DRIVER -> "主驾温度"
+        ITEM_FAN -> "风量"
+        ITEM_TEMP_PASS -> "副驾温度"
+        ITEM_AC -> "A/C"
+        ITEM_AUTO -> "AUTO"
+        ITEM_CIRC -> "内外循环"
+        ITEM_DEFROST_R -> "后除霜"
+        ITEM_DEFROST_F -> "前除霜"
+        ITEM_QUICK0 -> "快捷应用1"
+        ITEM_QUICK1 -> "快捷应用2"
+        else -> id
+    }
+
+    /**
+     * 清理用户自定义子集：去空、去重、过滤未知 ID，**保留删减结果**（不补齐缺失项）。
+     * 若全部被清空则兜底保留 [ITEM_HOME]，确保 Dock 栏不会空置不可用。
+     */
+    fun sanitize(raw: List<String>): List<String> {
+        val seen = LinkedHashSet<String>(raw.size)
+        for (item in raw) {
+            val trimmed = item.trim()
+            if (trimmed in VALID_SET) seen.add(trimmed)
+        }
+        if (seen.isEmpty()) return listOf(ITEM_HOME)
+        return seen.toList()
+    }
+
+    /** 规整全量顺序：去空、去重、过滤未知 ID，缺失项按默认顺序补齐（恰好 17 项）。 */
     fun normalize(raw: List<String>): List<String> {
         val seen = LinkedHashSet<String>(DEFAULT.size)
         for (item in raw) {
@@ -96,21 +135,25 @@ object DockOrder {
 
     fun parse(csv: String): List<String> {
         if (csv.isBlank()) return DEFAULT
+        if (csv.startsWith(CUSTOM_PREFIX)) {
+            val body = csv.removePrefix(CUSTOM_PREFIX)
+            val parts = body.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+            return if (parts.isEmpty()) listOf(ITEM_HOME) else sanitize(parts)
+        }
         val parts = csv.split(',').map { it.trim() }.filter { it.isNotEmpty() }
         // 升级兼容：老版本已保存的 16 项自定义顺序中不含 back 时，把返回键补到最左侧
-        val migrated = if (ITEM_BACK !in parts && parts.any { it in VALID_SET }) {
-            listOf(ITEM_BACK) + parts
-        } else {
-            parts
+        if (ITEM_BACK !in parts && parts.size == DEFAULT.size - 1 && parts.all { it in VALID_SET }) {
+            return normalize(listOf(ITEM_BACK) + parts)
         }
-        return normalize(migrated)
+        val cleaned = sanitize(parts)
+        return if (cleaned.isEmpty()) DEFAULT else cleaned
     }
 
-    fun toCsv(order: List<String>): String = normalize(order).joinToString(",")
+    fun toCsv(order: List<String>): String = CUSTOM_PREFIX + sanitize(order).joinToString(",")
 
-    /** 将 [fromIndex] 位置的控件移动到 [toIndex]，返回规整后的新列表。 */
+    /** 将 [fromIndex] 位置的控件移动到 [toIndex]，保留当前子集并返回新列表。 */
     fun move(order: List<String>, fromIndex: Int, toIndex: Int): List<String> {
-        val list = normalize(order).toMutableList()
+        val list = sanitize(order).toMutableList()
         if (fromIndex !in list.indices || toIndex !in list.indices || fromIndex == toIndex) {
             return list
         }
@@ -119,25 +162,48 @@ object DockOrder {
         return list
     }
 
+    /** 删除指定控件/按键（至少保留 1 项，防止整个 Dock 栏变空）。 */
+    fun remove(order: List<String>, id: String): List<String> {
+        val list = sanitize(order)
+        if (list.size <= 1 || id !in list) return list
+        return list.filter { it != id }
+    }
+
+    /** 向当前 Dock 末尾添加一个已移除的控件/按键（已存在或非法 ID 忽略）。 */
+    fun add(order: List<String>, id: String): List<String> {
+        val trimmed = id.trim()
+        val list = sanitize(order)
+        if (trimmed !in VALID_SET || trimmed in list) return list
+        return list + trimmed
+    }
+
+    /** 当前未在 Dock 上显示、可重新添加的控件/按键列表（按默认顺序排列）。 */
+    fun missing(order: List<String>): List<String> {
+        val present = sanitize(order).toSet()
+        return DEFAULT.filter { it !in present }
+    }
+
     /**
-     * 计算整条 Dock 在给定宽度 [totalWidth] 下所有 16 个控件的精确水平坐标。
+     * 计算整条 Dock 在给定宽度 [totalWidth] 下所有剩余控件的精确水平坐标。
      *
-     * 控件本身尺寸保持不变（与 `DockBarView` 设计一致），屏宽略小于 1920 时优先等比压缩留白；
-     * 若极端窄屏连控件总宽都放不下，则整体等比缩放避免溢出。
+     * 控件本身尺寸保持不变（与 `DockBarView` 设计一致）：
+     * - 剩余 ≥2 项时，首项贴左留白、末项贴右留白，中间所有间距**严格均分铺满整条 Dock**；
+     * - 仅剩 1 项时水平居中；
+     * - 若极端窄屏连控件总宽都放不下，则整体等比缩放避免溢出。
      */
     fun layout(order: List<String>, totalWidth: Float): List<Slot> {
-        val items = normalize(order)
+        val items = sanitize(order)
         if (items.isEmpty() || totalWidth <= 0f) return emptyList()
         val totalItemW = items.sumOf { widthOf(it).toDouble() }.toFloat()
         val pad = BASE_PAD_X * (totalWidth / DESIGN_W)
         val avail = (totalWidth - pad * 2f).coerceAtLeast(1f)
         val scale = if (totalItemW > avail) avail / totalItemW else 1f
         val scaledItemW = totalItemW * scale
-        val gap = if (items.size > 1) {
-            ((avail - scaledItemW) / (items.size - 1)).coerceAtLeast(0f)
-        } else {
-            0f
+        if (items.size == 1) {
+            val w = widthOf(items[0]) * scale
+            return listOf(Slot(items[0], (totalWidth - w) / 2f, w))
         }
+        val gap = ((avail - scaledItemW) / (items.size - 1)).coerceAtLeast(0f)
         var x = pad
         return items.map { id ->
             val w = widthOf(id) * scale
@@ -152,7 +218,7 @@ object DockOrder {
      *
      * 对所有候选下标 `k`，把 [dragId] 放到位置 `k` 后计算其中心 `cx(k)`：
      * 由于 `cx(0) < cx(1) < ... < cx(n-1)` 严格单调递增，取与 [dragCenterX] 距离最小的 `k`
-     * 在数学上唯一且绝不来回抖动（即使 390px 媒体胶囊越过 72px 按键也完全平稳）。
+     * 在数学上唯一且绝不来回抖动（即使 354px 媒体胶囊越过 72px 按键也完全平稳）。
      */
     fun targetIndexForCenter(
         order: List<String>,
@@ -160,7 +226,7 @@ object DockOrder {
         dragCenterX: Float,
         totalWidth: Float,
     ): Int {
-        val norm = normalize(order)
+        val norm = sanitize(order)
         val from = norm.indexOf(dragId)
         if (from < 0) return -1
         var bestIdx = from

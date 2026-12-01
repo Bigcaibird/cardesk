@@ -4694,7 +4694,7 @@ fun toggleCam360() {
         overlay.playOpen()
     }
 
-    /** 进入 Dock 栏拖动排序模式：收起设置页、点亮底部 Dock 虚线框并显示上方控制条。 */
+    /** 进入 Dock 栏自定义模式：支持拖动排序、点击右上角 × 删除、以及从下方候选条重新添加按键与控件。 */
     fun enterDockReorderMode() {
         if (dockReorderOverlay != null) return
         if (settings != null) closeSettings()
@@ -4710,17 +4710,20 @@ fun toggleCam360() {
             isClickable = true
             setOnClickListener { exitDockReorderMode() }
         }
-        val bar = android.widget.LinearLayout(context).apply {
-            orientation = android.widget.LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackground(Skin.flat(com.cardesk.launcher.core.Shape.PILL, strong = true))
-            setPadding(28, 12, 18, 12)
+        val panel = android.widget.LinearLayout(context).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setBackground(Skin.flat(com.cardesk.launcher.core.Shape.CARD, strong = true))
+            setPadding(28, 18, 22, 18)
             isClickable = true
             setOnClickListener { }
         }
-        bar.addView(
-            Ui.text(context, "按住下方 Dock 按钮或控件左右拖动排序", 20f, Skin.TEXT, bold = true),
-            android.widget.LinearLayout.LayoutParams(-2, -2).apply { rightMargin = 24 },
+        val header = android.widget.LinearLayout(context).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(
+            Ui.text(context, "拖动排序 · 点右上角 × 删除 · 点下方可添加", 20f, Skin.TEXT, bold = true),
+            android.widget.LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = 24 },
         )
         val resetBtn = Ui.text(context, "恢复默认", 18f, Skin.TEXT_SOFT, bold = true).apply {
             gravity = Gravity.CENTER
@@ -4730,10 +4733,10 @@ fun toggleCam360() {
             pressFeedback()
             setOnClickListener {
                 DockBarView.resetOrder(context)
-                toast("已恢复默认 Dock 顺序")
+                toast("已恢复默认 Dock 布局")
             }
         }
-        bar.addView(resetBtn, android.widget.LinearLayout.LayoutParams(-2, 46).apply { rightMargin = 12 })
+        header.addView(resetBtn, android.widget.LinearLayout.LayoutParams(-2, 46).apply { rightMargin = 12 })
 
         val doneBtn = Ui.text(context, "完成", 18f, Skin.ACCENT_INK, bold = true).apply {
             gravity = Gravity.CENTER
@@ -4743,12 +4746,69 @@ fun toggleCam360() {
             pressFeedback()
             setOnClickListener { exitDockReorderMode() }
         }
-        bar.addView(doneBtn, android.widget.LinearLayout.LayoutParams(-2, 46))
+        header.addView(doneBtn, android.widget.LinearLayout.LayoutParams(-2, 46))
+        panel.addView(header, android.widget.LinearLayout.LayoutParams(-1, -2))
+
+        val addRow = android.widget.LinearLayout(context).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val addScroll = android.widget.HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(addRow, android.widget.FrameLayout.LayoutParams(-2, -2))
+        }
+        panel.addView(
+            addScroll,
+            android.widget.LinearLayout.LayoutParams(-1, -2).apply { topMargin = 14 },
+        )
+
+        fun refreshAddShelf(order: List<String>) {
+            addRow.removeAllViews()
+            val missing = com.cardesk.launcher.core.DockOrder.missing(order)
+            if (missing.isEmpty()) {
+                addRow.addView(
+                    Ui.text(
+                        context,
+                        "已包含全部按键与控件，点击下方 Dock 按钮右上角 × 可删除",
+                        16f,
+                        Skin.TEXT_SOFT,
+                    ),
+                    android.widget.LinearLayout.LayoutParams(-2, 40).apply { gravity = Gravity.CENTER_VERTICAL },
+                )
+                return
+            }
+            addRow.addView(
+                Ui.text(context, "可添加：", 16f, Skin.TEXT_SOFT, bold = true).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                },
+                android.widget.LinearLayout.LayoutParams(-2, 42).apply { rightMargin = 10 },
+            )
+            for (id in missing) {
+                val chip = Ui.text(
+                    context,
+                    "+ ${com.cardesk.launcher.core.DockOrder.labelOf(id)}",
+                    16f,
+                    Skin.TEXT,
+                    bold = true,
+                ).apply {
+                    gravity = Gravity.CENTER
+                    setPadding(18, 6, 18, 6)
+                    background = Ui.round(Skin.CHIP_FILL, com.cardesk.launcher.core.Shape.PILL, 1f, Skin.CHIP_STROKE)
+                    isClickable = true
+                    pressFeedback()
+                    setOnClickListener { DockBarView.addItem(context, id) }
+                }
+                addRow.addView(chip, android.widget.LinearLayout.LayoutParams(-2, 42).apply { rightMargin = 10 })
+            }
+        }
+
+        refreshAddShelf(runCatching { Prefs(context).dockOrder }.getOrDefault(com.cardesk.launcher.core.DockOrder.DEFAULT))
+        DockBarView.onOrderChanged = { updated -> post { if (dockReorderOverlay != null) refreshAddShelf(updated) } }
 
         layer.addView(
-            bar,
+            panel,
             FrameLayout.LayoutParams(
-                LayoutParams.WRAP_CONTENT,
+                1480,
                 LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
             ).apply {
@@ -4756,7 +4816,7 @@ fun toggleCam360() {
             },
         )
         dockReorderOverlay = layer
-        // 高度恰好停在 Dock 上沿（1080 - 112 = 968），完整把底部 112px 留给 Dock 接收拖动触摸
+        // 高度恰好停在 Dock 上沿（1080 - 112 = 968），完整把底部 112px 留给 Dock 接收拖动与删除触摸
         content.addView(
             layer,
             FrameLayout.LayoutParams(
@@ -4765,18 +4825,19 @@ fun toggleCam360() {
                 Gravity.TOP or Gravity.START,
             ),
         )
-        Logx.event(LogTags.DOCK, "进入 Dock 拖动排序模式")
+        Logx.event(LogTags.DOCK, "进入 Dock 自定义编辑模式")
     }
 
-    /** 退出 Dock 栏拖动排序模式，恢复正常点击 / 长按 / 滑动交互。 */
+    /** 退出 Dock 栏自定义编辑模式，恢复正常点击 / 长按 / 滑动交互。 */
     fun exitDockReorderMode() {
         val layer = dockReorderOverlay ?: return
         dockReorderOverlay = null
+        DockBarView.onOrderChanged = null
         content.removeView(layer)
         DockBarView.setReorderMode(context, false)
         GlobalDockService.refreshVisibility()
         applyDockVisibility()
-        Logx.event(LogTags.DOCK, "退出 Dock 拖动排序模式")
+        Logx.event(LogTags.DOCK, "退出 Dock 自定义编辑模式")
     }
 
     private fun closeSettings() {
