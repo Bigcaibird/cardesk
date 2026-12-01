@@ -158,8 +158,12 @@ object MediaBridgePolicy {
      * 抢播放权（`requestPlay` + `updateCurrentSourceType`）**仍然要求样本**，
      * 原车的收音机 / USB / 蓝牙一律不碰（见本文件顶部的红线）。
      */
-    fun shouldRegister(running: Boolean, apiReady: Boolean, registered: Boolean): Boolean =
-        running && apiReady && !registered
+    fun shouldRegister(
+        running: Boolean,
+        apiReady: Boolean,
+        registered: Boolean,
+        nativeSourcePlaying: Boolean = false,
+    ): Boolean = running && apiReady && !registered && !nativeSourcePlaying
 
     /**
      * 方控按键要发给谁（第128轮，纯逻辑，可单测）。
@@ -251,6 +255,19 @@ object MediaBridgePolicy {
         target != claimedTarget &&
         !nativeSourcePlaying
 
+    /** 原车 MediaCenter 自身挂的壳会话包名（并非真实播放器，不触发让出）。 */
+    private const val MEDIA_CENTER_PACKAGE = "ecarx.xsf.mediacenter"
+
+    /**
+     * 是否属于**车机自带音源**（爱趣听 `com.tencent.wecarflow`、多媒体 `com.ecarx.multimedia`、
+     * 蓝牙、收音机等非三方白名单包，排除 `ecarx.xsf.mediacenter` 自身壳会话）。
+     */
+    fun isNativeSource(pkg: String?): Boolean {
+        val p = pkg?.trim().orEmpty()
+        if (p.isEmpty() || p == MEDIA_CENTER_PACKAGE) return false
+        return !isEligible(p)
+    }
+
     /**
      * 系统里有没有**车机自带音源**（爱趣听一类）正在放（第135轮，纯逻辑，可单测）。
      *
@@ -263,7 +280,28 @@ object MediaBridgePolicy {
      * @param playingPackages 处于播放中的会话包名（可以多几个）
      */
     fun hasNativeSourcePlaying(playingPackages: Collection<String>): Boolean =
-        playingPackages.any { pkg -> pkg.isNotBlank() && !isEligible(pkg) }
+        playingPackages.any { isNativeSource(it) }
+
+    /**
+     * 当前是否应向车机自带音源（爱趣听等）**让出**原车 MediaCenter 控制权（主动 `unregister`）。
+     *
+     * 实测原车 `ecarx.xsf.mediacenter`（`MediaCenterServiceManager`）：
+     * - 一旦 cardesk 调用 `requestPlay`，原车就会把 `mCurrentMusicClient` 和当前包名切到 cardesk；
+     * - 之后方向盘切歌/播放暂停按键只回调 cardesk，即便返回 `false` 也**不会**回退给爱趣听；
+     * - 只有调用 `unregister(token)`，原车才会把 `mCurrentMusicClient` 恢复为默认客户端（爱趣听）并恢复栈顶包名。
+     *
+     * 任一条件成立即应让出：
+     * 1. 有车机自带音源正在出声（[playingPackages] 含非白名单包）；
+     * 2. 当前桌面绑定的会话就是车机自带音源（例如爱趣听正在播或刚暂停）；
+     * 3. 用户显式锁定了车机自带音源（例如选了「多媒体」→ `com.tencent.wecarflow`）。
+     */
+    fun shouldYieldToNative(
+        playingPackages: Collection<String>,
+        activeSessionPkg: String?,
+        lockedPkg: String?,
+    ): Boolean = hasNativeSourcePlaying(playingPackages) ||
+        isNativeSource(activeSessionPkg) ||
+        isNativeSource(lockedPkg)
 
     /**
      * 设置页诊断要展示的字段名（顺序即展示顺序）。
