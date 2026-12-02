@@ -1294,6 +1294,61 @@ class Prefs(context: Context) {
         get() = stringValue("iss_auto_last_result", "")
         set(v) = setStringValue("iss_auto_last_result", v)
 
+    /**
+     * 「自动关闭启停」上次尝试时的**开机内单调时钟**（`SystemClock.elapsedRealtime()`）。
+     *
+     * ## 为什么冷却不能只看墙上时钟（BUG-20261130-01 第二次修复）
+     *
+     * 上一版只用 [issAutoLastAt]（`System.currentTimeMillis()`）判 10 分钟冷却，
+     * 隐含假设是「车机重启后墙上时钟会跳到当前时间，冷却自然失效」——
+     * **这个假设是错的**：重启那几十秒不开机也在走时，墙上时钟几乎不变。
+     *
+     * 实测（2026-12-02 18:30）：上一次自动关闭记在 18:30:18，
+     * 18:30:53 车机重启（点火循环），18:31:14 桌面起来再触发时
+     * `now - lastAt` 只有 **56 秒**，于是被 10 分钟冷却挡在门外，
+     * 这一整个点火循环再也没人关过启停 —— 用户看到的就是「冷启动后启停还是开着」。
+     *
+     * 现在和 [issAutoLastBootCount]、[issAutoLastBootAt] 一起构成「哪一次开机」的三重证据，
+     * 重启过就作废冷却（见 `IssAutoStart.rebootedSince`）。
+     */
+    var issAutoLastUptime: Long
+        get() = longValue("iss_auto_last_uptime", 0L)
+        set(v) = setLongValue("iss_auto_last_uptime", v)
+
+    /**
+     * 「自动关闭启停」上次尝试时的开机次数（`Settings.Global.BOOT_COUNT`）。
+     *
+     * `-1` = 读不到。开机次数变了就一定是重启过。
+     */
+    var issAutoLastBootCount: Int
+        get() = intValue("iss_auto_last_boot_count", -1)
+        set(v) = setIntValue("iss_auto_last_boot_count", v)
+
+    /**
+     * 「自动关闭启停」上次尝试时**推算出的开机时刻**（墙上时钟，毫秒）。
+     *
+     * 重启后这个值会整体后移（关机那几十秒也占时间），
+     * 所以它比「开机内单调时钟倒退」更能抓住「上一次开机只跑了 5 秒就重启」这种时序。
+     */
+    var issAutoLastBootAt: Long
+        get() = longValue("iss_auto_last_boot_at", 0L)
+        set(v) = setLongValue("iss_auto_last_boot_at", v)
+
+    /** 「自动关闭启停」上次尝试是否**回读确认**已关闭（`false` = 只下发、没确认）。 */
+    var issAutoLastConfirmed: Boolean
+        get() = flag("iss_auto_last_confirmed", false)
+        set(v) = setFlag("iss_auto_last_confirmed", v)
+
+    /**
+     * 连续「已下发但回读没确认」的次数（确认成功后清零）。
+     *
+     * 用来做指数退避：60s → 120s → 240s → 480s → 600s（封顶 10 分钟），
+     * 既不放过「车机还没醒」的偶发失败，也不至于每分钟无脑戳车机戳一下午。
+     */
+    var issAutoUnconfirmed: Int
+        get() = intValue("iss_auto_unconfirmed", 0)
+        set(v) = setIntValue("iss_auto_unconfirmed", v)
+
     // ------------------------------------------------------------------ 启动 / Dock / 导航栏
 
     /**
