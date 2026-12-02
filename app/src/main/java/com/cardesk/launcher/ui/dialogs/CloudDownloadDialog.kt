@@ -201,7 +201,9 @@ class CloudDownloadDialog(
         when (result) {
             AppUpdate.InstallResult.Silent -> {
                 statusText.text = "安装完成"
-                resultText.text = "已提交静默安装，装完重启车机生效。"
+                // 这里装的是**别的 App**，不是 CarDesk 自己 —— 装完就能用，
+                // 别写「重启车机生效」：那是自更新才有的说法，会让人以为非重启不可。
+                resultText.text = "已提交静默安装，装完即可在车机上看到。"
                 setPercent("100%")
                 bar.progress = 100
                 onInstalled?.invoke()
