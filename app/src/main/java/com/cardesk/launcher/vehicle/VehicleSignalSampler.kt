@@ -132,6 +132,13 @@ object VehicleSignalSampler {
                     }.onFailure { e ->
                         Logx.w(LogTags.TASK, "电源状态回调自动任务评估异常", e)
                     }
+                    // 点火状态跳变是启停被重置的高发时刻（发动机重启后 ISS 会自己回到「开」），
+                    // 这里顺手评估一次；节流在 guard 内部。
+                    runCatching {
+                        IssAutoStart.guard(ctx, trigger = "点火状态变化", ignitionState = ignEvent)
+                    }.onFailure { e ->
+                        Logx.w(LogTags.TASK, "电源状态回调启停评估异常", e)
+                    }
                 }
             }
         }
@@ -197,6 +204,13 @@ object VehicleSignalSampler {
                 )
             }.onFailure { e ->
                 Logx.w(LogTags.TASK, "后台自动任务评估异常", e)
+            }
+            // 「开机后自动关闭启停」的低频兜底（20 秒节流，见 [IssAutoStart.guard]）：
+            // 冷启动那一次要是被冷却挡住、或者指令被车机丢了，这里还有机会补一刀。
+            runCatching {
+                IssAutoStart.guard(ctx, ignitionState = info.ignitionState)
+            }.onFailure { e ->
+                Logx.w(LogTags.TASK, "后台启停自动保持评估异常", e)
             }
         }
     }

@@ -122,20 +122,26 @@ object IssControl {
      *
      * 读法按文档口径：先一参 `getFunctionValue(func)`，读不到再退两参
      * （部分固件只实现带 zone 的读取；两者都在文档的方法族里）。
+     *
+     * @param log 要不要打「读取启停状态」这条日志。
+     *        回读确认（[IssApplyLoop]）会连续读十几次，那种场合传 `false`，
+     *        否则一次自动关闭能刷几十行一样的日志，把真正有用的东西埋掉。
      */
-    fun read(gw: VehicleGateway): State {
+    fun read(gw: VehicleGateway, log: Boolean = true): State {
         val supported = runCatching { gw.isFunctionSupported(FUNCTION_ENGINE_STOP_START, ZONE) }
             .getOrNull()
         val raw = runCatching { gw.readFunction(FUNCTION_ENGINE_STOP_START) }.getOrNull()
             ?: runCatching { gw.readValue(FUNCTION_ENGINE_STOP_START, ZONE) }.getOrNull()
-        Logx.d(
-            LogTags.VEHICLE,
-            "读取启停状态",
-            "func" to VehicleLog.hex(FUNCTION_ENGINE_STOP_START),
-            "supported" to supported,
-            "raw" to raw,
-            "isOn" to State(supported, raw).isOn,
-        )
+        if (log) {
+            Logx.d(
+                LogTags.VEHICLE,
+                "读取启停状态",
+                "func" to VehicleLog.hex(FUNCTION_ENGINE_STOP_START),
+                "supported" to supported,
+                "raw" to raw,
+                "isOn" to State(supported, raw).isOn,
+            )
+        }
         return State(supported, raw)
     }
 

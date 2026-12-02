@@ -1006,7 +1006,7 @@ class LauncherView(context: Context) : FrameLayout(context) {
         }.onFailure { Logx.w(LogTags.VEHICLE, "桌面启动自动切换驾驶模式失败", it) }
         // 自动关闭启停（修复 BUG-20261130-01）：桌面冷起也补一次触发，与开机广播共用 10 分钟冷却
         runCatching {
-            com.cardesk.launcher.vehicle.IssAutoStart.apply(context, "桌面启动")
+            com.cardesk.launcher.vehicle.IssAutoStart.apply(context, com.cardesk.launcher.vehicle.IssAutoStart.TRIGGER_DESKTOP)
         }.onFailure { Logx.w(LogTags.VEHICLE, "桌面启动自动关闭启停失败", it) }
         runCatching {
             com.cardesk.launcher.core.HotspotController.applyAutoStart(context, "桌面启动")

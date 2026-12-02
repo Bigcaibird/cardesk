@@ -88,7 +88,7 @@ class BootReceiver : BroadcastReceiver() {
         applyClusterLyricsStart(context)
         // 自动关闭启停（修复 BUG-20261130-01）：与桌面启动（LauncherView）共用同一入口与冷却
         runCatching {
-            com.cardesk.launcher.vehicle.IssAutoStart.apply(context, "开机广播")
+            com.cardesk.launcher.vehicle.IssAutoStart.apply(context, com.cardesk.launcher.vehicle.IssAutoStart.TRIGGER_BOOT)
         }.onFailure { Logx.w(LogTags.VEHICLE, "开机自动关闭启停失败", it) }
         // 第135轮：开机自动切换驾驶模式。
         //

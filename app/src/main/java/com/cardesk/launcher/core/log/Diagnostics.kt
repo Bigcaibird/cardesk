@@ -453,8 +453,38 @@ object Diagnostics {
         runCatching {
             val p = com.cardesk.launcher.core.Prefs(app)
             sb.append("enabled: ").append(p.issKeepEnabled).append('\n')
-            sb.append("lastAt: ").append(p.issAutoLastAt).append('\n')
+            sb.append("lastAt: ").append(p.issAutoLastAt)
+                .append(" (").append(timeText(p.issAutoLastAt)).append(")\n")
+            // 开机内单调时钟：重启会归零。上一轮遗留的 lastAt 往往就在「上一次开机」里，
+            // 不把这两个时间摆在一起，光看墙上时钟根本看不出「冷却跨了重启」。
+            sb.append("lastUptimeMs: ").append(p.issAutoLastUptime)
+                .append(" (本次开机已 ").append(android.os.SystemClock.elapsedRealtime()).append("ms)\n")
+            sb.append("lastBootAt: ").append(timeText(p.issAutoLastBootAt))
+                .append("  bootCount: ").append(p.issAutoLastBootCount)
+                .append("  nowBootCount: ")
+                .append(
+                    runCatching {
+                        android.provider.Settings.Global.getInt(
+                            app.contentResolver,
+                            android.provider.Settings.Global.BOOT_COUNT,
+                            -1,
+                        )
+                    }.getOrDefault(-1),
+                )
+                .append('\n')
+            sb.append("lastConfirmed: ").append(p.issAutoLastConfirmed).append('\n')
+            sb.append("unconfirmedTries: ").append(p.issAutoUnconfirmed).append('\n')
             sb.append("lastResult: ").append(p.issAutoLastResult.ifEmpty { "无" }).append('\n')
+            sb.append("current: ")
+            runCatching {
+                val state = com.cardesk.launcher.vehicle.VehicleController.readIssState()
+                sb.append(state?.label() ?: "车控通道未就绪")
+                if (state != null) {
+                    sb.append(" (supported=").append(state.supported)
+                        .append(", raw=").append(state.raw).append(')')
+                }
+            }.onFailure { sb.append("读取失败: ").append(it.message) }
+            sb.append('\n')
         }.onFailure { sb.append("发动机启停自动保持读取失败: ").append(it.message).append('\n') }
         sb.append("空调状态: ")
         runCatching { sb.append(VehicleController.state.toString()) }
@@ -781,6 +811,19 @@ object Diagnostics {
         @Suppress("DEPRECATION")
         if (android.os.Build.VERSION.SDK_INT >= 28) pi.longVersionCode else pi.versionCode.toLong()
     }.getOrDefault(0L)
+
+    /**
+     * 毫秒时间戳 → 本地时间文案（诊断包用）。
+     *
+     * 0 / 负数表示「没记过」，直接写「无」——比显示 1970 年好读得多。
+     */
+    private fun timeText(millis: Long): String = if (millis <= 0L) {
+        "无"
+    } else {
+        runCatching {
+            SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA).format(Date(millis))
+        }.getOrDefault("?")
+    }
 
     private fun installTime(context: Context): String = runCatching {
         SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA)
