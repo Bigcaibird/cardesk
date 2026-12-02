@@ -3,6 +3,7 @@
 # CarDesk 一键出包（第五十七轮起）
 #
 # 做的事：
+#   0) **拒绝 app/src 下的未跟踪文件**（防止未入库的源码/资源被 rsync 静默打进包）
 #   1) **自动把版本号 +1**（version.properties 是版本号的唯一来源）
 #   2) rsync 到一个**全新的临时目录**（干净全量构建，避免增量构建在 APK 里
 #      留下对齐填充空隙）
@@ -105,6 +106,38 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
+
+# ---------------------------------------------------------------- 0) 打包前守卫
+# 2026-12-02（P0，见 APK-SIZE-INVESTIGATION.md）：
+# 第 2 步的 rsync 是**整仓复制**，未跟踪文件也会被带进干净构建目录，于是
+# 「本地能编、干净检出编不过」的未入库资源会静默混进发布包。
+# 4372/4373 的 qq_group_qr.png（199KB，从未提交）就是这样进包的。
+#
+# 只检查 app/src（所有变体：app/src/main、app/src/system、test、androidTest…），
+# 因为只有这里会进 APK；其它目录的未跟踪文件（文档、dist 等）不拦。
+# 用 --exclude-standard 让 .gitignore 忽略的本机产物不误报。
+if ! git -C "$REPO" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    echo "✗ 打包中止：$REPO 不是 git 工作区，无法检查 app/src 下的未跟踪文件。" >&2
+    echo "  release.sh 需要 git 才能判断哪些源码/资源已入库；请从 git 工作区运行。" >&2
+    exit 1
+fi
+UNTRACKED_SRC="$(git -C "$REPO" ls-files --others --exclude-standard -- app/src)"
+if [ -n "$UNTRACKED_SRC" ]; then
+    echo "✗ 打包中止：app/src 下存在未跟踪文件" >&2
+    echo >&2
+    printf '%s\n' "$UNTRACKED_SRC" | sed 's/^/    /' >&2
+    echo >&2
+    echo "为什么拒绝打包：" >&2
+    echo "  tools/release.sh 用 rsync 全量复制仓库（含未跟踪文件）到干净构建目录，" >&2
+    echo "  这些文件会静默混进 APK —— 本地能编过，干净检出却编不过，体积也会异常。" >&2
+    echo "  （4372/4373 的 qq_group_qr.png 就是这样被打进包的。）" >&2
+    echo >&2
+    echo "怎么处理（二选一）：" >&2
+    echo "  1) 需要保留：git add <文件> 提交入库后再出包；" >&2
+    echo "  2) 不需要：删除该文件（或移到 app/src 之外）后重试。" >&2
+    exit 1
+fi
+echo "== app/src 未跟踪文件检查：通过"
 
 VERSION_FILE="$REPO/version.properties"
 [ -f "$VERSION_FILE" ] || { echo "缺少 $VERSION_FILE" >&2; exit 1; }
