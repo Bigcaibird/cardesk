@@ -1,16 +1,16 @@
 {
   "schema": 1,
   "channel": "preview",
-  "version": "2.0.13-preview",
-  "versionCode": 4374,
-  "tag": "v2.0.13-preview",
-  "name": "CarDesk 4374 / 2.0.13-preview（开发版）",
-  "notes": "Cardesk 交流反馈群：170220182\n\n本轮更新：\n1. 修复设置页部分文字没有上下居中、个别文字压到分割线的问题（桌面卡片、默认设置、系统诊断、媒体源四页），页标题也与右上关闭按钮对齐了。\n2. 修复动态视频壁纸的预览封面花屏 / 抽不出画面的问题，HEVC 编码的视频现在也能正常显示封面。\n3. 新增 Dock 栏按键点击音效（默认开启），在「设置 → Dock 与导航栏」里可以关掉。",
-  "publishedAt": "2026-12-01T17:29:37Z",
+  "version": "2.0.14-preview",
+  "versionCode": 4375,
+  "tag": "v2.0.14-preview",
+  "name": "CarDesk 4375 / 2.0.14-preview（开发版）",
+  "notes": "Cardesk 交流反馈群：170220182\n\n1. Dock 按键点击音改为与设置页一致的系统原生点击音效，并移除冗余的独立开关与音频资源\n2. 修复动态视频壁纸封面预览图在部分设备上花屏的问题，并自动刷新旧封面缓存\n3. 修复 1080p 及以上视频壁纸封面兜底解码时二次缩放与边缘偏绿缺陷",
+  "publishedAt": "2026-12-02T02:26:47Z",
   "apk": {
-    "name": "CarDesk-platform-ecarx-cardesk-4374-preview.apk",
-    "url": "cardesk/preview/CarDesk-platform-ecarx-cardesk-4374-preview.apk",
-    "size": 2426480,
-    "sha256": "0dfa58ec884122db614709b1374b4498c5dc9657f32b387c0a2cec616515343c"
+    "name": "CarDesk-platform-ecarx-cardesk-4375-preview.apk",
+    "url": "cardesk/preview/CarDesk-platform-ecarx-cardesk-4375-preview.apk",
+    "size": 2421084,
+    "sha256": "493ecdbba0ec5c7724e79409253cf5ca16875747b0a7547dc836bb8ff0bb25c5"
   }
 }
