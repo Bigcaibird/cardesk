@@ -238,9 +238,12 @@ object VideoFrameLuma {
         try {
             if (image.planes.size < 3) return null
             val crop = image.cropRect
-            val srcW = crop.width().takeIf { it > 0 } ?: image.width
-            val srcH = crop.height().takeIf { it > 0 } ?: image.height
-            if (srcW <= 0 || srcH <= 0 || (srcW and 1) != 0 || (srcH and 1) != 0) return null
+            val rawW = crop.width().takeIf { it > 0 } ?: image.width
+            val rawH = crop.height().takeIf { it > 0 } ?: image.height
+            // NV21 要求宽高为偶数；奇数裁剪尺寸向下取偶，不直接丢弃。
+            val srcW = rawW and 1.inv()
+            val srcH = rawH and 1.inv()
+            if (srcW <= 0 || srcH <= 0) return null
 
             val yPlane = image.planes[0]
             val uPlane = image.planes[1]
@@ -278,8 +281,9 @@ object VideoFrameLuma {
                 var uSrc = (top / 2 + cy) * uRow + (left / 2) * uPix
                 var vSrc = (top / 2 + cy) * vRow + (left / 2) * vPix
                 for (cx in 0 until chromaCols) {
-                    nv21[dst++] = if (vSrc in 0 until vLimit) vBuf.get(vSrc) else 0
-                    nv21[dst++] = if (uSrc in 0 until uLimit) uBuf.get(uSrc) else 0
+                    // NV21 中性灰（无偏色）的 U/V 值是 128（0x80），补 0 会偏亮绿。
+                    nv21[dst++] = if (vSrc in 0 until vLimit) vBuf.get(vSrc) else 0x80.toByte()
+                    nv21[dst++] = if (uSrc in 0 until uLimit) uBuf.get(uSrc) else 0x80.toByte()
                     uSrc += uPix
                     vSrc += vPix
                 }
@@ -299,9 +303,9 @@ object VideoFrameLuma {
             }
             val decoded = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
                 ?: return null
-            // 再精修一次到目标尺寸（inSampleSize 只能整倍数，剩下的交给 createScaledBitmap）。
-            val tw = (decoded.width * scale).toInt().coerceAtLeast(1)
-            val th = (decoded.height * scale).toInt().coerceAtLeast(1)
+            // 再精修一次到目标尺寸（基于原尺寸 srcW/srcH 算目标宽高，避免与 inSampleSize 叠加二次缩小）。
+            val tw = (srcW * scale).toInt().coerceAtLeast(1)
+            val th = (srcH * scale).toInt().coerceAtLeast(1)
             if (tw == decoded.width && th == decoded.height) return decoded
             val scaled = Bitmap.createScaledBitmap(decoded, tw, th, true)
             if (scaled !== decoded) decoded.recycle()

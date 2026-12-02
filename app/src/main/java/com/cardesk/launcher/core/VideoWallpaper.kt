@@ -56,8 +56,12 @@ object VideoWallpaper {
     private const val FILE_NIGHT = "wallpaper_night.mp4"
 
     private const val THUMB_DIR = "video_wallpaper_thumbs"
-    private const val THUMB_DAY = "thumb_day.jpg"
-    private const val THUMB_NIGHT = "thumb_night.jpg"
+    // v2：切到系统 MediaMetadataRetriever 优先 + 修正兜底 YUV 缩放/色度后升版本，
+    // 让升级用户在磁盘上残留的旧花屏 thumb_day.jpg 自动失效并重抽。
+    private const val THUMB_DAY = "thumb_day_v2.jpg"
+    private const val THUMB_NIGHT = "thumb_night_v2.jpg"
+    private const val LEGACY_THUMB_DAY = "thumb_day.jpg"
+    private const val LEGACY_THUMB_NIGHT = "thumb_night.jpg"
     private const val THUMB_MAX_W = 640
     private const val THUMB_MAX_H = 360
     private const val THUMB_QUALITY = 85
@@ -153,7 +157,7 @@ object VideoWallpaper {
         val thumb = thumbFile(context, night)
         if (thumb.isFile && thumb.length() > 0L && thumb.lastModified() >= video.lastModified()) {
             val decoded = runCatching { BitmapFactory.decodeFile(thumb.absolutePath) }.getOrNull()
-            if (decoded != null && decoded.width > 0 && decoded.height > 0 && !isAllBlack(decoded)) {
+            if (decoded != null && decoded.width > 0 && decoded.height > 0 && !isBlankFrame(decoded)) {
                 if (night) cachedNightThumb = decoded else cachedDayThumb = decoded
                 return decoded
             }
@@ -163,45 +167,53 @@ object VideoWallpaper {
         val fitted = scaleThumbnail(extracted)
         if (fitted !== extracted) extracted.recycle()
         saveThumbnailToDisk(thumb, fitted)
+        deleteFile(File(thumbDir(context), if (night) LEGACY_THUMB_NIGHT else LEGACY_THUMB_DAY))
         if (night) cachedNightThumb = fitted else cachedDayThumb = fitted
         return fitted
     }
 
     private fun extractVideoFrame(video: File): Bitmap? {
-        // 首选 MediaCodec -> ImageReader Surface 彩色解码（Android 9 / API 28 上
-        // MediaMetadataRetriever.getFrameAtTime 会返回全黑帧，走 Surface 才是真实播放链路）。
-        for (posMs in intArrayOf(500, 1500, 0)) {
-            val bmp = com.cardesk.launcher.ui.widget.VideoFrameLuma.colorFrame(
-                video, posMs, THUMB_MAX_W, THUMB_MAX_H,
-            )
-            if (bmp != null) {
-                if (!isAllBlack(bmp)) return bmp
-                bmp.recycle()
-            }
-        }
-        // 兜底：部分特殊封装退回 MediaMetadataRetriever（仅接受非全黑帧）。
+        // 优先走系统 MediaMetadataRetriever：高通 820A 实车硬解会由厂商 ColorConverter
+        // 正确处理 Venus 切片对齐/色域/旋转，直接出干净 RGB 位图，避免手读 YUV_420_888
+        // Surface 缓冲导致的花屏。若软解模拟器返回全黑帧，由 isAllBlack() 拦截后走下方兜底。
         val mmr = MediaMetadataRetriever()
-        return try {
+        val fromMmr = try {
             mmr.setDataSource(video.absolutePath)
             val candidate = mmr.getFrameAtTime(500_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                 ?: mmr.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                 ?: mmr.getFrameAtTime(-1L)
-            if (candidate != null && !isAllBlack(candidate)) {
+            if (candidate != null && !isBlankFrame(candidate)) {
                 candidate
             } else {
                 candidate?.recycle()
                 null
             }
         } catch (e: Throwable) {
-            Logx.w(LogTags.SETTING, "视频壁纸封面抽帧失败", e, "file" to video.name)
+            Logx.w(LogTags.SETTING, "视频壁纸 MMR 抽帧失败，回退 Surface 解码", e, "file" to video.name)
             null
         } finally {
             runCatching { mmr.release() }
         }
+        if (fromMmr != null) return fromMmr
+
+        // 兜底：部分 AOSP 软件解码器（如模拟器）下 MMR 返回全黑/纯色帧，改走 MediaCodec -> ImageReader Surface。
+        for (posMs in intArrayOf(500, 1500, 0)) {
+            val bmp = com.cardesk.launcher.ui.widget.VideoFrameLuma.colorFrame(
+                video, posMs, THUMB_MAX_W, THUMB_MAX_H,
+            )
+            if (bmp != null) {
+                if (!isBlankFrame(bmp)) return bmp
+                bmp.recycle()
+            }
+        }
+        return null
     }
 
-    /** 抽样 6×6 网格判断是否为纯黑无效帧（如 API 28 MMR 软解返回的全 0xFF000000 帧）。 */
-    private fun isAllBlack(bmp: Bitmap): Boolean {
+    /**
+     * 抽样 6×6 网格判断是否为纯黑或限幅黑灰无效帧（如 API 28 MMR 软解返回的全 0xFF000000
+     * 或 limited-range Y=16 全灰帧）。
+     */
+    private fun isBlankFrame(bmp: Bitmap): Boolean {
         val w = bmp.width
         val h = bmp.height
         if (w <= 0 || h <= 0) return true
@@ -213,7 +225,7 @@ object VideoWallpaper {
                 val r = (px ushr 16) and 0xFF
                 val g = (px ushr 8) and 0xFF
                 val b = px and 0xFF
-                if (r > 8 || g > 8 || b > 8) return false
+                if (r > 24 || g > 24 || b > 24) return false
             }
         }
         return true
