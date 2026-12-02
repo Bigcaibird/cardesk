@@ -395,6 +395,51 @@ object AppUpdate {
      *   两条通道各自递增版本号，切到另一条时目标包的 versionCode 可能更小，
      *   系统默认会以 `INSTALL_FAILED_VERSION_DOWNGRADE` 拒装。
      */
+    /**
+     * 本次安装是否允许尝试**静默安装**。
+     *
+     * 普通版（09）即使因为平台签名被系统「意外」授予了 `INSTALL_PACKAGES`，
+     * 也**不允许**走 `PackageInstaller`：该包是普通应用身份（无 `sharedUserId`），
+     * 静默安装链路在普通版上不可靠，而且会绕过用户确认。普通版一律走系统安装器。
+     */
+    fun shouldTrySilentInstall(context: Context): Boolean = shouldTrySilentInstall(
+        osn09Edition = isOsn09Edition(context),
+        systemUid = SystemOps.isSystemUid(context),
+        silentInstallAvailable = SystemOps.isAvailable(
+            context,
+            SystemOps.Capability.SILENT_INSTALL,
+        ),
+    )
+
+    /** 安装路径（单测可直接断言普通版走 [INSTALLER]）。 */
+    internal enum class InstallPath {
+        /** `PackageInstaller` 静默安装（仅 system 包）。 */
+        SILENT,
+
+        /** 系统安装器（`ACTION_VIEW` + `application/vnd.android.package-archive`）。 */
+        INSTALLER,
+    }
+
+    /** 纯函数：决定这次安装走静默还是系统安装器。 */
+    internal fun chooseInstallPath(
+        osn09Edition: Boolean,
+        systemUid: Boolean,
+        silentInstallAvailable: Boolean,
+    ): InstallPath = if (!osn09Edition && systemUid && silentInstallAvailable) {
+        InstallPath.SILENT
+    } else {
+        // 09 普通版 / 非 system.uid / 缺少静默能力 → 一律系统安装器降级。
+        InstallPath.INSTALLER
+    }
+
+    /** 纯函数接缝（单测用）：三个条件同时满足才允许静默安装。 */
+    internal fun shouldTrySilentInstall(
+        osn09Edition: Boolean,
+        systemUid: Boolean,
+        silentInstallAvailable: Boolean,
+    ): Boolean = chooseInstallPath(osn09Edition, systemUid, silentInstallAvailable) ==
+        InstallPath.SILENT
+
     fun install(context: Context, apk: File, allowDowngrade: Boolean = false): InstallResult {
         val archivePkg = runCatching {
             context.packageManager.getPackageArchiveInfo(apk.absolutePath, 0)?.packageName
@@ -408,11 +453,25 @@ object AppUpdate {
             )
             return InstallResult.Fail("安装包签名或包名校验失败")
         }
-        if (SystemOps.installApk(context, apk, allowDowngrade)) return InstallResult.Silent
+        if (shouldTrySilentInstall(context)) {
+            if (SystemOps.installApk(context, apk, allowDowngrade)) return InstallResult.Silent
+        } else {
+            // 09 普通版：**直接跳过**静默安装，走系统安装器（用户确认）。
+            Logx.i(
+                LogTags.SETTING,
+                "普通版跳过静默安装，改走系统安装器",
+                "osn09" to isOsn09Edition(context),
+                "systemUid" to SystemOps.isSystemUid(context),
+            )
+            // 不依赖公共存储权限：直接给系统安装器一个 FileProvider content:// URI。
+            if (SystemOps.openInstaller(context, apk)) {
+                return InstallResult.Installer("${apk.absolutePath}（系统安装器）")
+            }
+        }
         // —— 回退：把 APK 放进公共目录，再叫系统安装器 ——
         val published = publishToPublic(context, apk)
         return when (published) {
-            null -> InstallResult.Fail("静默安装失败，且无法写入公共目录")
+            null -> InstallResult.Fail("无法拉起系统安装器，也无法写入公共目录")
             else -> {
                 val opened = openInstaller(context, published)
                 if (opened) {

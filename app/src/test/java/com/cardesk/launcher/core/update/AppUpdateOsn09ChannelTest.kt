@@ -1,6 +1,7 @@
 package com.cardesk.launcher.core.update
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -41,6 +42,65 @@ class AppUpdateOsn09ChannelTest {
         assertEquals(
             "https://file.chuxi.bid/cardesk/latest.json",
             AppUpdate.manifestUrl(AppUpdate.CHANNEL_STABLE, osn09Edition = false),
+        )
+    }
+
+    @Test
+    fun `09 普通版跳过静默安装改走系统安装器`() {
+        assertEquals(
+            AppUpdate.InstallPath.INSTALLER,
+            AppUpdate.chooseInstallPath(
+                osn09Edition = true,
+                systemUid = true,
+                silentInstallAvailable = true,
+            ),
+        )
+        // 明确断言：即使三项能力看起来都满足，osn09 也绝不走静默安装。
+        assertFalse(
+            AppUpdate.shouldTrySilentInstall(
+                osn09Edition = true,
+                systemUid = true,
+                silentInstallAvailable = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `system 包仍然优先静默安装`() {
+        assertEquals(
+            AppUpdate.InstallPath.SILENT,
+            AppUpdate.chooseInstallPath(
+                osn09Edition = false,
+                systemUid = true,
+                silentInstallAvailable = true,
+            ),
+        )
+        assertTrue(
+            AppUpdate.shouldTrySilentInstall(
+                osn09Edition = false,
+                systemUid = true,
+                silentInstallAvailable = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `非 system_uid 一律走系统安装器`() {
+        assertEquals(
+            AppUpdate.InstallPath.INSTALLER,
+            AppUpdate.chooseInstallPath(
+                osn09Edition = false,
+                systemUid = false,
+                silentInstallAvailable = true,
+            ),
+        )
+        assertEquals(
+            AppUpdate.InstallPath.INSTALLER,
+            AppUpdate.chooseInstallPath(
+                osn09Edition = false,
+                systemUid = true,
+                silentInstallAvailable = false,
+            ),
         )
     }
 
