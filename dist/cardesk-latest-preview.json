@@ -1,16 +1,16 @@
 {
   "schema": 1,
   "channel": "preview",
-  "version": "2.0.14-preview",
-  "versionCode": 4375,
-  "tag": "v2.0.14-preview",
-  "name": "CarDesk 4375 / 2.0.14-preview（开发版）",
-  "notes": "Cardesk 交流反馈群：170220182\n\n1. Dock 按键点击音改为与设置页一致的系统原生点击音效，并移除冗余的独立开关与音频资源\n2. 修复动态视频壁纸封面预览图在部分设备上花屏的问题，并自动刷新旧封面缓存\n3. 修复 1080p 及以上视频壁纸封面兜底解码时二次缩放与边缘偏绿缺陷",
-  "publishedAt": "2026-12-02T02:26:47Z",
+  "version": "2.0.15-preview",
+  "versionCode": 4376,
+  "tag": "v2.0.15-preview",
+  "name": "CarDesk 4376 / 2.0.15-preview（开发版）",
+  "notes": "Cardesk 交流反馈群：170220182\n\n1. 修复倒车 360 退出后导航画中画白屏（夜间黑屏）、需点全屏再返回才恢复的问题：新增「空帧 = 整片没有结构（只剩容器底色）」判据，日间白屏与夜间黑屏同一套判据，连续 12 秒后自动分级自愈\n2. 修复偏航重新规划路线后同样的画中画白屏/黑屏：360 确认退出时补一次轻量唤醒（重绑输出面 + 聚焦承载栈，不重启导航、不重发 Intent）\n3. 倒车 360 显示期间暂停画中画采样与自愈、撤回排队中的唤醒，不再抢焦点干扰倒车影像；换肤 / 切日夜重建后同步 360 状态",
+  "publishedAt": "2026-12-02T05:34:38Z",
   "apk": {
-    "name": "CarDesk-platform-ecarx-cardesk-4375-preview.apk",
-    "url": "cardesk/preview/CarDesk-platform-ecarx-cardesk-4375-preview.apk",
-    "size": 2421084,
-    "sha256": "493ecdbba0ec5c7724e79409253cf5ca16875747b0a7547dc836bb8ff0bb25c5"
+    "name": "CarDesk-platform-ecarx-cardesk-4376-preview.apk",
+    "url": "cardesk/preview/CarDesk-platform-ecarx-cardesk-4376-preview.apk",
+    "size": 2424608,
+    "sha256": "a27a40a75d6d84a6c2b312be5faeeb27c1f617eb580a51c84c9a0b76e38b861f"
   }
 }
