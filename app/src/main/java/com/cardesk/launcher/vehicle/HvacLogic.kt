@@ -31,6 +31,11 @@ class HvacLogic(
     private val writeDefrost: ((func: Int, on: Boolean) -> Boolean)? = null,
     /** 写前从车端同步真值（每个 toggle 前先 sync*FromVehicle）；没有则用本地镜像。 */
     private val readSync: ((func: Int, zone: Int) -> Int?)? = null,
+    /**
+     * 平台空调方言。默认 [HvacProfile.DEFAULT] = 820A / E03 原有口径，
+     * 因此既有调用点与单测不传它时行为完全不变；OSN09 传入 [HvacProfile.osn09]。
+     */
+    private val profile: HvacProfile = HvacProfile.DEFAULT,
 ) {
 
     companion object {
@@ -51,6 +56,16 @@ class HvacLogic(
         private set
 
     var lastWriteOk = true
+        private set
+
+    /**
+     * 最近一次**主操作**写入是否成功（不含级联写）。
+     *
+     * 开机是「电源（主）+ 风量（级联）」两次写。若风量失败而电源成功，
+     * 绝不能把整个操作报成失败并回滚已经生效的电源状态 ——
+     * 所以结果判定用这一项，级联失败只留日志。
+     */
+    var lastPrimaryWriteOk = true
         private set
 
     var writeCount = 0
@@ -108,7 +123,7 @@ class HvacLogic(
             HvacIds.AUTO -> state.copy(auto = value != 0)
             HvacIds.CIRCULATION -> state.copy(circulation = HvacCodec.normalizeCirculation(value))
             HvacIds.FAN_SPEED -> state.copy(
-                fanLevel = HvacCodec.fanLevel(value),
+                fanLevel = profile.fanLevel(value),
                 fanAuto = value == HvacIds.FAN_SPEED_AUTO,
             )
             // 第七十四轮：`DEFROST_FRONT_MAX` 也要认。
@@ -126,7 +141,11 @@ class HvacLogic(
                 state.copy(tempSynced = false)
             }
             HvacIds.TEMP -> {
-                val celsius = HvacCodec.clampTemp(HvacCodec.tempFromRaw(value))
+                val celsius = HvacCodec.clampTemp(
+                    HvacCodec.tempFromRaw(value),
+                    profile.tempMin,
+                    profile.tempMax,
+                )
                 // handleCustomizeValueChanged:244-252 —— 同步态下两区永远相等
                 when {
                     state.tempSynced -> state.copy(tempDriver = celsius, tempPassenger = celsius)
@@ -146,7 +165,13 @@ class HvacLogic(
                 // （`CarFunctionValueImpl.java:2037-2044`）——
                 // dcy11 是**左舵**车，副驾（zone 4）读回来恒 0、写也必失败。
                 // 照搬会把「副驾通风没有值」渲染成「副驾通风已关」。
-                if (zone == HvacIds.ZONE_DRIVER) state.copy(seatVentDriver = level) else state
+                when {
+                    zone == HvacIds.ZONE_DRIVER -> state.copy(seatVentDriver = level)
+                    // 09 的副驾（zone=4）通风有完整 PA 实现；820A/E03 默认仍不回灌。
+                    profile.passengerSeatVent && zone == HvacIds.ZONE_PASSENGER ->
+                        state.copy(seatVentPassenger = level)
+                    else -> state
+                }
             }
             else -> state
         }
@@ -176,7 +201,13 @@ class HvacLogic(
                 "from" to before,
                 "to" to HvacIds.FAN_MIN_STEP,
             )
-            send(HvacIds.FAN_SPEED, HvacIds.ZONE_GLOBAL, HvacCodec.fanRaw(HvacIds.FAN_MIN_STEP), op = "级联-开机风量")
+            send(
+                HvacIds.FAN_SPEED,
+                profile.fanZone(),
+                profile.fanRaw(HvacIds.FAN_MIN_STEP),
+                op = "级联-开机风量",
+                cascade = true,
+            )
         }
     }
 
@@ -240,7 +271,13 @@ class HvacLogic(
         val next = if (state.circulation == 0) 1 else 0
         Logx.event(LogTags.HVAC, "循环模式", "to" to if (next == 0) "内循环" else "外循环")
         state = state.copy(circulation = next)
-        send(HvacIds.CIRCULATION, HvacIds.ZONE_GLOBAL, HvacCodec.circulationRaw(next), op = "循环模式", hold = true)
+        send(
+            HvacIds.CIRCULATION,
+            HvacIds.ZONE_GLOBAL,
+            HvacCodec.circulationRaw(next, profile.circulationOutsideRaw),
+            op = "循环模式",
+            hold = true,
+        )
     }
 
     /** 显式设置内/外循环（`inner=true` 为内循环，自动任务用）。 */
@@ -250,7 +287,13 @@ class HvacLogic(
         if (state.circulation == target) return
         Logx.event(LogTags.HVAC, "循环模式", "to" to if (inner) "内循环" else "外循环")
         state = state.copy(circulation = target)
-        send(HvacIds.CIRCULATION, HvacIds.ZONE_GLOBAL, HvacCodec.circulationRaw(target), op = "循环模式", hold = true)
+        send(
+            HvacIds.CIRCULATION,
+            HvacIds.ZONE_GLOBAL,
+            HvacCodec.circulationRaw(target, profile.circulationOutsideRaw),
+            op = "循环模式",
+            hold = true,
+        )
     }
 
     /**
@@ -266,10 +309,16 @@ class HvacLogic(
             // 级联动作：关风量会连带把空调电源关掉，必须单独记，否则现场分不清是谁关的电。
             Logx.i(LogTags.HVAC, "级联动作：风量减到底 → 关空调电源", "delta" to delta)
             send(HvacIds.POWER, HvacIds.ZONE_GLOBAL, 0, op = "级联-风量归零关机")
-            send(HvacIds.FAN_SPEED, HvacIds.ZONE_GLOBAL, HvacCodec.fanRaw(0), op = "级联-风量归零")
+            send(
+                HvacIds.FAN_SPEED,
+                profile.fanZone(),
+                profile.fanRaw(0),
+                op = "级联-风量归零",
+                cascade = true,
+            )
             return
         }
-        val next = (state.fanLevel + delta).coerceIn(HvacIds.FAN_MIN_STEP, HvacIds.FAN_MAX)
+        val next = (state.fanLevel + delta).coerceIn(HvacIds.FAN_MIN_STEP, profile.fanMax)
         if (next == state.fanLevel && !state.fanAuto) {
             Logx.d(LogTags.HVAC, "风量操作被忽略（已到边界）", "delta" to delta, "level" to state.fanLevel)
             return
@@ -277,7 +326,7 @@ class HvacLogic(
         Logx.event(LogTags.HVAC, "风量", "from" to state.fanLevel, "to" to next, "delta" to delta)
         powerOnIfNeeded(next)
         state = state.copy(fanLevel = next, fanAuto = false, power = true)
-        send(HvacIds.FAN_SPEED, HvacIds.ZONE_GLOBAL, HvacCodec.fanRaw(next), op = "风量")
+        send(HvacIds.FAN_SPEED, profile.fanZone(), profile.fanRaw(next), op = "风量")
     }
 
     /**
@@ -290,12 +339,12 @@ class HvacLogic(
             LogTags.HVAC,
             "MAX 风量",
             "from" to state.fanLevel,
-            "to" to if (state.fanLevel >= HvacIds.FAN_MAX) HvacIds.FAN_MID else HvacIds.FAN_MAX,
+            "to" to if (state.fanLevel >= profile.fanMax) HvacIds.FAN_MID else profile.fanMax,
         )
-        powerOnIfNeeded(HvacIds.FAN_MAX)
-        val target = if (state.fanLevel >= HvacIds.FAN_MAX) HvacIds.FAN_MID else HvacIds.FAN_MAX
+        powerOnIfNeeded(profile.fanMax)
+        val target = if (state.fanLevel >= profile.fanMax) HvacIds.FAN_MID else profile.fanMax
         state = state.copy(fanLevel = target, fanAuto = false, power = true)
-        send(HvacIds.FAN_SPEED, HvacIds.ZONE_GLOBAL, HvacCodec.fanRaw(target), op = "MAX风量")
+        send(HvacIds.FAN_SPEED, profile.fanZone(), profile.fanRaw(target), op = "MAX风量")
     }
 
     /** 未上电时先写一次电源（stepFanSpeed / MAX 键的隐式上电）。 */
@@ -310,7 +359,7 @@ class HvacLogic(
 
     fun stepTemp(zone: Int, delta: Float) {
         if (state.tempSynced) {
-            val next = HvacCodec.clampTemp(state.tempDriver + delta)
+            val next = HvacCodec.clampTemp(state.tempDriver + delta, profile.tempMin, profile.tempMax)
             if (next == state.tempDriver) {
                 Logx.d(LogTags.HVAC, "温度操作被忽略（已到上下限）", "zone" to zone, "delta" to delta)
                 return
@@ -330,7 +379,7 @@ class HvacLogic(
             return
         }
         val current = state.tempOf(zone)
-        val next = HvacCodec.clampTemp(current + delta)
+        val next = HvacCodec.clampTemp(current + delta, profile.tempMin, profile.tempMax)
         if (next == current) {
             Logx.d(LogTags.HVAC, "温度操作被忽略（已到上下限）", "zone" to zone, "delta" to delta)
             return
@@ -458,7 +507,7 @@ class HvacLogic(
         // （`CarFunctionValueImpl.java:2037-2044`）。
         // dcy11 是左舵车 → 只有主驾（zone 1）通风可写可读，
         // 副驾（zone 4）写下去必然 false、读回来恒 0。
-        if (!heat && zone != HvacIds.ZONE_DRIVER) {
+        if (!heat && zone != HvacIds.ZONE_DRIVER && !profile.passengerSeatVent) {
             Logx.w(
                 LogTags.HVAC,
                 "副驾座椅通风不可用",
@@ -504,7 +553,7 @@ class HvacLogic(
 
     /** 显式设置座椅加热/通风档位（0..3；加热与通风互斥，自动任务用）。 */
     fun setSeatLevel(zone: Int, heat: Boolean, level: Int) {
-        if (!heat && zone != HvacIds.ZONE_DRIVER) {
+        if (!heat && zone != HvacIds.ZONE_DRIVER && !profile.passengerSeatVent) {
             Logx.w(
                 LogTags.HVAC,
                 "副驾座椅通风不可用",
@@ -551,8 +600,9 @@ class HvacLogic(
     private fun syncFromVehicle(vararg funcs: Int) {
         val read = readSync ?: return
         for (f in funcs) {
-            val v = runCatching { read(f, HvacIds.ZONE_GLOBAL) }.getOrNull() ?: continue
-            applyRemote(f, HvacIds.ZONE_GLOBAL, v)
+            val zone = if (f == HvacIds.FAN_SPEED) profile.fanZone() else HvacIds.ZONE_GLOBAL
+            val v = runCatching { read(f, zone) }.getOrNull() ?: continue
+            applyRemote(f, zone, v)
         }
     }
 
@@ -564,10 +614,18 @@ class HvacLogic(
      *
      * @return 这次写是否成功（第七十四轮起返回，供「部分生效」的场景回读对齐）
      */
-    private fun send(func: Int, zone: Int, raw: Int, op: String, hold: Boolean = false): Boolean {
+    private fun send(
+        func: Int,
+        zone: Int,
+        raw: Int,
+        op: String,
+        hold: Boolean = false,
+        cascade: Boolean = false,
+    ): Boolean {
         writeAttempts++
         val ok = write(func, zone, raw)
         lastWriteOk = ok
+        if (!cascade) lastPrimaryWriteOk = ok
         if (ok) {
             writeCount++
             if (hold) hold()
@@ -604,6 +662,7 @@ class HvacLogic(
         val ok = writeTempCelsius?.invoke(zone, celsius)
             ?: write(HvacIds.TEMP, zone, HvacCodec.tempRaw(celsius))
         lastWriteOk = ok
+        lastPrimaryWriteOk = ok
         if (ok) writeCount++
         if (ok) {
             Logx.i(
@@ -645,6 +704,7 @@ class HvacLogic(
         val ok = writeDefrost?.invoke(func, on)
             ?: write(func, HvacIds.ZONE_GLOBAL, if (on) 1 else 0)
         lastWriteOk = ok
+        lastPrimaryWriteOk = ok
         if (ok) {
             writeCount++
             hold()

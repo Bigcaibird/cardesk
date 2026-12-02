@@ -447,6 +447,7 @@ object AmbientLightController {
         val from = prefs.ambientEnabled
         prefs.ambientEnabled = enabled
         Logx.i(LogTags.AMBIENT, "氛围灯开关", "from" to from, "to" to enabled)
+        resetStateRetries()
         syncPolicy(app)
     }
 
@@ -611,6 +612,20 @@ object AmbientLightController {
      */
     private val stateWriter = object : Runnable {
         override fun run() {
+            // 连续失败到上限就**停止重试**（等用户重新开灯 / 改设置再重置）。
+            // 不设上限的话，车机不支持氛围灯时会每 3 秒无限重试，日志被刷满。
+            if (stateFailures >= MAX_STATE_WRITE_FAILURES) {
+                if (stateFailures == MAX_STATE_WRITE_FAILURES) {
+                    stateFailures++ // 只记一次「已熔断」
+                    Logx.w(
+                        LogTags.AMBIENT,
+                        "氛围灯状态写入连续失败达到上限，停止重试（等待用户操作重置）",
+                        "failures" to (stateFailures - 1),
+                        "intervalMs" to STATE_WRITE_INTERVAL_MS,
+                    )
+                }
+                return
+            }
             writeStateAsync()
             // 还有没写成功的东西 → 继续重试；否则不再排下一次
             if (pendingBrightness != null || (desiredEnabled != null && writtenEnabled != desiredEnabled)) {
@@ -623,6 +638,18 @@ object AmbientLightController {
     private fun scheduleStateWrite() {
         main.removeCallbacks(stateWriter)
         main.postDelayed(stateWriter, STATE_WRITE_INTERVAL_MS)
+    }
+
+    /** 连续写状态失败的上限（3 秒一档 ≈ 连续重试 45 秒）。 */
+    private const val MAX_STATE_WRITE_FAILURES = 15
+
+    /** 连续失败次数（成功清零；达到上限后停止重试）。 */
+    @Volatile
+    private var stateFailures = 0
+
+    /** 用户显式操作（开/关氛围灯、改设置）时重置重试计数。 */
+    private fun resetStateRetries() {
+        stateFailures = 0
     }
 
     /**
@@ -680,6 +707,12 @@ object AmbientLightController {
             }
         }
         if (!writeBrightnessNow()) ok = false
+        // 连续失败计数：成功清零；失败累加（stateWriter 用它判断要不要熔断）。
+        if (ok) {
+            stateFailures = 0
+        } else if (stateFailures <= MAX_STATE_WRITE_FAILURES) {
+            stateFailures++
+        }
         return ok
     }
 

@@ -23,6 +23,7 @@ import com.cardesk.launcher.core.GlassDrawable
 import com.cardesk.launcher.core.Palette
 import com.cardesk.launcher.core.Shape
 import com.cardesk.launcher.core.Skin
+import com.cardesk.launcher.core.SystemOps
 import com.cardesk.launcher.core.log.LogTags
 import com.cardesk.launcher.core.log.Logx
 import com.cardesk.launcher.ui.anim.Motion
@@ -742,9 +743,23 @@ class DrawerPage(context: Context, private val pal: Palette) : FrameLayout(conte
             openAppInfo(pkg)
         }
         // 第九十四轮：禁用 / 启用。禁用后应用仍在抽屉里，只是置灰。
+        //
+        // P0（09 普通版）：`CHANGE_COMPONENT_ENABLED_STATE` 是 signature|privileged，
+        // 普通 App 拿不到 —— 不暴露可点的死入口，直接标注「普通版不支持」。
+        val canChangeComponents = runCatching {
+            SystemOps.isSystemUid(context) ||
+                SystemOps.hasPermission(
+                    context,
+                    "android.permission.CHANGE_COMPONENT_ENABLED_STATE",
+                )
+        }.getOrDefault(false)
         when {
             pkg == context.packageName -> card.addView(
                 Ui.text(context, "桌面本身不能禁用", 18f, pal.textFaint),
+                LinearLayout.LayoutParams(-1, 64).also { it.topMargin = 8 },
+            )
+            !canChangeComponents -> card.addView(
+                Ui.text(context, "禁用应用（普通版不支持，需系统权限）", 18f, pal.textFaint),
                 LinearLayout.LayoutParams(-1, 64).also { it.topMargin = 8 },
             )
             isEnabled(info) -> row("禁用应用", pal.danger) {

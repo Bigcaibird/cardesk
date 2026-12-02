@@ -1,5 +1,7 @@
 package com.cardesk.launcher.ui
 
+import com.cardesk.launcher.core.SystemOps
+
 import android.content.ComponentName
 import android.content.Intent
 import android.content.IntentFilter
@@ -15,6 +17,8 @@ import com.cardesk.launcher.core.Prefs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.After
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -33,6 +37,21 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w1920dp-h1080dp-land")
 class DrawerAppDisableTest {
+
+    /**
+     * 这些用例验证的是 **system 版**（820A / E03）的设置页/抽屉/最近任务行为；
+     * Robolectric 的应用 uid 不是 1000，这里显式把身份探针置成 system，
+     * 以免「普通版能力裁剪」把被断言的入口隐藏掉。
+     */
+    @Before
+    fun useSystemIdentityForUi() {
+        SystemOps.testSystemUidOverride = true
+    }
+
+    @After
+    fun resetSystemIdentityForUi() {
+        SystemOps.testSystemUidOverride = null
+    }
 
     private val pkg = "com.example.demo"
     private val cls = "com.example.demo.MainActivity"

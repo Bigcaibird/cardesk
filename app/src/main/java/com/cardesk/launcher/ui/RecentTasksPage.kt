@@ -17,6 +17,7 @@ import com.cardesk.launcher.core.Prefs
 import com.cardesk.launcher.core.RecentTasks
 import com.cardesk.launcher.core.Shape
 import com.cardesk.launcher.core.Skin
+import com.cardesk.launcher.core.SystemOps
 import com.cardesk.launcher.core.log.LogTags
 import com.cardesk.launcher.core.log.Logx
 import com.cardesk.launcher.ui.anim.Motion
@@ -44,6 +45,13 @@ class RecentTasksPage(
     private lateinit var grid: GridLayout
     private lateinit var hint: TextView
     private lateinit var clear: TextView
+
+    /**
+     * 普通 App（09）没有 `REMOVE_TASKS` / `REAL_GET_TASKS`，
+     * 「清空最近任务」点了也只会失败 —— 不展示这个入口。
+     */
+    private val canManageRecents: Boolean =
+        runCatching { SystemOps.isSystemUid(context) }.getOrDefault(false)
     private lateinit var countBadge: TextView
     private lateinit var memValue: TextView
     private lateinit var memBar: MemoryBar
@@ -173,9 +181,14 @@ class RecentTasksPage(
         val apps = tasks.list()
         countBadge.text = "${apps.size} 个"
         bindMemory()
-        hint.visibility = if (apps.isEmpty()) View.VISIBLE else View.GONE
-        hint.text = "暂无最近任务"
-        clear.visibility = if (apps.isEmpty()) View.GONE else View.VISIBLE
+        if (!canManageRecents && apps.isNotEmpty()) {
+            hint.visibility = View.VISIBLE
+            hint.text = "普通版不支持清理最近任务（需系统权限）"
+        } else {
+            hint.visibility = if (apps.isEmpty()) View.VISIBLE else View.GONE
+            hint.text = "暂无最近任务"
+        }
+        clear.visibility = if (!canManageRecents || apps.isEmpty()) View.GONE else View.VISIBLE
         for ((index, app) in apps.withIndex()) {
             val cell = card(app)
             grid.addView(cell)

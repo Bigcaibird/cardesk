@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import com.cardesk.launcher.core.Camera360Policy
+import com.cardesk.launcher.core.Platforms
 import com.cardesk.launcher.core.log.LogTags
 import com.cardesk.launcher.core.log.Logx
 import java.lang.reflect.Proxy
@@ -247,6 +248,16 @@ object EcarxSignals {
 
     /** 幂等连接；返回是否可用。 */
     fun connect(context: Context): Boolean {
+        // 领克 09（OSN / EX11）**禁用**本条通道。
+        //
+        // 这里的信号 id 是 E03 / 820A 的硬编码约定（29207=主驾门、29386=电瓶电压、
+        // 29524=续航、29693=挡位）。09 的 CarSignalManager 里这些整数分别撞到
+        // SignalId_RoomMode / carconfig82 / carconfig477 / carconfig1066 ——
+        // 跑起来只会读到无关信号的脏数据，必须整体绕开（09 走 AdaptAPI ISensor）。
+        if (Platforms.isOsn09Device()) {
+            logUnavailable("领克 09（EX11）：E03 硬编码信号 id 会碰撞，已禁用");
+            return false
+        }
         if (connected && signalManager != null) return true
         if (!isAvailable()) {
             logUnavailable("类不存在")

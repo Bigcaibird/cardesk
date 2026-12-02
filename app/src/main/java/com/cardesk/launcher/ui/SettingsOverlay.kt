@@ -38,6 +38,7 @@ import com.cardesk.launcher.core.Palette
 import com.cardesk.launcher.core.Palettes
 import com.cardesk.launcher.core.OemKeyProtocol
 import com.cardesk.launcher.core.Prefs
+import com.cardesk.launcher.core.SystemOps
 import com.cardesk.launcher.core.media.MusicController
 import com.cardesk.launcher.core.ScheduledTasks
 import com.cardesk.launcher.core.Skin
@@ -163,6 +164,29 @@ class SettingsOverlay(
      */
     private val bottomReserve: Float = 0f,
 ) : FrameLayout(context) {
+
+    /**
+     * 当前是不是 **system.uid** 构建（820A / E03 的 system 包）。
+     *
+     * 普通 App（09）没有平台签名 / 特权权限：重启、无线 ADB、自动热点写开关、
+     * RRO 预留区、应用禁用、最近任务清理等入口必须隐藏或置灰，
+     * 否则用户点出来的全是失败提示。
+     *
+     * 运行时判断（而不是只看 BuildConfig）：这样同一套代码在侧载安装时也能正确降级。
+     */
+    private val systemIdentity: Boolean
+        get() = runCatching { SystemOps.isSystemUid(context) }.getOrDefault(false)
+
+    /** 当前是否为领克 09（OSN09）平台。 */
+    private val osn09Device: Boolean
+        get() = com.cardesk.launcher.vehicle.VehicleController.platformProfile?.platform ==
+            com.cardesk.launcher.core.CarPlatform.OSN09 ||
+            com.cardesk.launcher.core.Platforms.isOsn09Device()
+
+    /** 普通版不支持某项能力时的统一提示。 */
+    private fun unsupportedNote(feature: String) {
+        note("普通版（非 system.uid）不支持$feature；需要平台签名 + 系统特权权限。")
+    }
 
     var onClose: (() -> Unit)? = null
     var onApply: (() -> Unit)? = null
@@ -4155,6 +4179,13 @@ class SettingsOverlay(
         if (!prefs.camera360Enabled) {
             return
         }
+        // 领克 09（OSN09）：`PAS.java` 未实现 PAS_FUNC_PAC_VIEW_SELECTION /
+        // PAS_FUNC_PAS_SHOW_GRAPHICS，自动切视角与雷达图形都不可用。
+        // P0 只保留稳定的 360 开关，避免暴露死配置。
+        if (osn09Device) {
+            note("领克 09 普通版仅保留 360 开关：自动切视角 / 雷达图形所需的 PAS 接口在 09 固件上未实现。")
+            return
+        }
         chipRow("视角延迟", CAMERA360_DELAY_LABELS, CAMERA360_DELAY_MS.indexOf(prefs.camera360DelayMs)) { idx ->
             val from = prefs.camera360DelayMs
             val to = CAMERA360_DELAY_MS[idx]
@@ -4351,6 +4382,10 @@ class SettingsOverlay(
 
     /** 自动热点（case "hotspot"）。 */
     private fun pageHotspot() {
+        if (!systemIdentity) {
+            unsupportedNote("自动热点写开关（TETHER_PRIVILEGED / NETWORK_SETTINGS）")
+            return
+        }
         val statusBox = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
 
         fun renderStatus() {
@@ -4412,6 +4447,10 @@ class SettingsOverlay(
      * 所以它必须显眼、好找，而且失败要如实报。
      */
     private fun pageAdb() {
+        if (!systemIdentity) {
+            unsupportedNote("无线 ADB（CHANGE_COMPONENT_ENABLED_STATE / MANAGE_USB）")
+            return
+        }
         val runtime = com.cardesk.launcher.core.AdbBridge.AdbRuntime
         val controller = runtime.controller(context)
         var state = runtime.state(context)
@@ -5263,6 +5302,12 @@ class SettingsOverlay(
             logSetting("home_dock_hidden", "隐藏桌面 Dock", from, it)
             com.cardesk.launcher.core.dock.GlobalDockService.refreshVisibility()
         }
+        if (!systemIdentity) {
+            // 隐藏原车 Dock / 状态栏依赖 WRITE_SECURE_SETTINGS / STATUS_BAR_SERVICE，
+            // 普通 App 写了也不生效，直接不暴露开关。
+            unsupportedNote("隐藏原车 Dock / 状态栏（WRITE_SECURE_SETTINGS / STATUS_BAR_SERVICE）")
+            return
+        }
         switchRow("隐藏原车 Dock", prefs.hideDock, "对所有应用生效") {
             val from = prefs.hideDock
             prefs.hideDock = it
@@ -5302,7 +5347,12 @@ class SettingsOverlay(
             // 开关会导致下面的 note 与 policy 分支变化，重画本页。
             select("dock")
         }
-        if (prefs.globalDockEnabled && !runCatching {
+        if (!systemIdentity) {
+            // 普通 App 没有 INSTALL_PACKAGES / CHANGE_OVERLAY_PACKAGES / INTERNAL_SYSTEM_WINDOW，
+            // 无法安装 RRO 预留区、也无法使用 TYPE_NAVIGATION_BAR_PANEL(2024)；
+            // 全局 Dock 只能以 TYPE_APPLICATION_OVERLAY(2038) 悬浮窗降级。
+            note("普通版没有导航栏 RRO 预留区：全局 Dock 以悬浮窗降级显示，可能与系统手势条重叠。")
+        } else if (prefs.globalDockEnabled && !runCatching {
                 com.cardesk.launcher.core.dock.NavInsets.applied(context)
             }.getOrDefault(false)
         ) {
@@ -5668,7 +5718,7 @@ class SettingsOverlay(
         val profile = com.cardesk.launcher.vehicle.VehicleController.platformProfile
             ?: com.cardesk.launcher.core.Platforms.detect(context, prefs.platformOverride)
         note(profile.summary())
-        chipRow("平台判定", listOf("自动识别", "强制 E03", "强制 820A"), prefs.platformOverride) { idx ->
+        chipRow("平台判定", listOf("自动识别", "强制 E03", "强制 820A", "强制 09"), prefs.platformOverride) { idx ->
             val from = prefs.platformOverride
             prefs.platformOverride = idx
             logSetting("platform_override", "平台判定", from, idx)
@@ -5862,6 +5912,10 @@ class SettingsOverlay(
 
     /** 重启车机。 */
     private fun pageRestart() {
+        if (!systemIdentity) {
+            unsupportedNote("重启车机（REBOOT）")
+            return
+        }
         // 画板 s24：整页是一个**居中**的警告块 —— 危险色淡底图标 + 标题 + 一行说明 +
         // 居中的危险按钮。旧版是「左对齐 section + 满宽按钮」，跟画板完全不是一个东西。
         val col = LinearLayout(context).apply {

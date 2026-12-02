@@ -13,6 +13,8 @@ import com.cardesk.launcher.vehicle.VehicleGateway
 enum class CarPlatform(val label: String) {
     E03("E03（吉利/领克主流车机）"),
     E820A("820A（高通 820A 平台）"),
+    /** 领克 09（OSN / EX11 平台，普通 App 形态）。 */
+    OSN09("领克 09（OSN / EX11 普通 App）"),
     UNKNOWN("未识别平台"),
 }
 
@@ -49,24 +51,71 @@ data class PlatformProfile(
 object Platforms {
 
     /**
-     * 相同的平台判定规则；[override] 允许设置页强制指定平台（0 自动 / 1 E03 / 2 820A），
+     * 领克 09（OSN / EX11）的设备代号。
+     *
+     * 实车确认：`MODEL=EX11_A3`、`PRODUCT=ex11_high_12g`、`DEVICE=ex11_high_12g`。
+     * 只做**大小写不敏感的包含匹配**，并且只认 `EX11` 这一个代号 ——
+     * 820A（`dcy11`）与 E03 都不会命中，因此它们的判定结果一字不变。
+     */
+    private val OSN09_DEVICE_MARKERS = listOf("EX11")
+
+    /**
+     * 是否领克 09（EX11）设备。
+     *
+     * 参数可注入（单测用）；默认读取 [android.os.Build]。
+     */
+    fun isOsn09Device(
+        device: String = android.os.Build.DEVICE.orEmpty(),
+        model: String = android.os.Build.MODEL.orEmpty(),
+        product: String = android.os.Build.PRODUCT.orEmpty(),
+    ): Boolean {
+        val values = listOf(device, model, product)
+        return values.any { value ->
+            OSN09_DEVICE_MARKERS.any { marker -> value.contains(marker, ignoreCase = true) }
+        }
+    }
+
+    /**
+     * **纯函数**平台判定（不依赖 Context，便于 JVM 单测）。
+     *
+     * 判定顺序（必须保持）：
+     * 1. **09/EX11 优先** —— 必须在 `dpi <= 160 && longest >= 1800 → 820A` 之前；
+     * 2. 820A：`dpi <= 160 && longest >= 1800`（09 是 2560×1600@160dpi，若不先判 09 会误落 820A）；
+     * 3. E03：`dpi in 161..260`；
+     * 4. 兜底：长边 >= 1800 仍是 820A，否则 E03。
+     *
+     * 820A / E03 的输入在本次改动后得到的结果与旧实现**完全一致**。
+     */
+    fun detectPlatform(
+        densityDpi: Int,
+        longest: Int,
+        device: String = android.os.Build.DEVICE.orEmpty(),
+        model: String = android.os.Build.MODEL.orEmpty(),
+        product: String = android.os.Build.PRODUCT.orEmpty(),
+    ): CarPlatform = when {
+        isOsn09Device(device, model, product) -> CarPlatform.OSN09
+        densityDpi <= 160 && longest >= 1800 -> CarPlatform.E820A
+        densityDpi in 161..260 -> CarPlatform.E03
+        else -> if (longest >= 1800) CarPlatform.E820A else CarPlatform.E03
+    }
+
+    /**
+     * 相同的平台判定规则；[override] 允许设置页强制指定平台
+     * （0 自动 / 1 E03 / 2 820A / 3 OSN09），
      * 用于在单一台架/真机上验证另一套平台的布局与 360 视角顺序。
      */
     fun detect(context: Context, override: Int = 0): PlatformProfile {
         val metrics = screenMetrics(context)
         val dpi = metrics.densityDpi
         val longest = maxOf(metrics.widthPixels, metrics.heightPixels)
-        val detected = when {
-            dpi <= 160 && longest >= 1800 -> CarPlatform.E820A
-            dpi in 161..260 -> CarPlatform.E03
-            else -> if (longest >= 1800) CarPlatform.E820A else CarPlatform.E03
-        }
+        val detected = detectPlatform(dpi, longest)
         val platform = when (override) {
             1 -> CarPlatform.E03
             2 -> CarPlatform.E820A
+            3 -> CarPlatform.OSN09
             else -> detected
         }
-        val overridden = override == 1 || override == 2
+        val overridden = override in 1..3
         val notificationAccess = runCatching {
             val enabled = android.provider.Settings.Secure.getString(
                 context.contentResolver,
@@ -113,6 +162,9 @@ object Platforms {
     fun gatewayPriority(platform: CarPlatform): List<String> = when (platform) {
         CarPlatform.E820A -> listOf(VehicleGateway.CHANNEL_ADAPTAPI, VehicleGateway.CHANNEL_CARLIB, VehicleGateway.CHANNEL_ECARX, VehicleGateway.CHANNEL_MOCK)
         CarPlatform.E03 -> listOf(VehicleGateway.CHANNEL_ADAPTAPI, VehicleGateway.CHANNEL_ECARX, VehicleGateway.CHANNEL_CARLIB, VehicleGateway.CHANNEL_MOCK)
+        // 09：**绝不**走 EcarxSignals（E03 硬编码整数信号 id 在 09 上会撞到无关信号）。
+        // AdaptAPI 是 09 上的主通道；CarLib 只作降级，最后才是模拟车。
+        CarPlatform.OSN09 -> listOf(VehicleGateway.CHANNEL_ADAPTAPI, VehicleGateway.CHANNEL_CARLIB, VehicleGateway.CHANNEL_MOCK)
         CarPlatform.UNKNOWN -> listOf(VehicleGateway.CHANNEL_ADAPTAPI, VehicleGateway.CHANNEL_ECARX, VehicleGateway.CHANNEL_CARLIB, VehicleGateway.CHANNEL_MOCK)
     }
 }

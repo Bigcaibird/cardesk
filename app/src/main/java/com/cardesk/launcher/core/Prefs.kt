@@ -1564,6 +1564,9 @@ class Prefs(context: Context) {
     // ------------------------------------------------------------------ 通用读写
 
     /** 通用布尔开关（键名键，便于对照）。 */
+    /** 某个键是否被写过（判断「首次运行 / 用户是否显式设置过」用）。 */
+    fun contains(name: String): Boolean = sp.contains(name)
+
     fun flag(name: String, def: Boolean = false): Boolean = sp.getBoolean(name, def)
 
     fun setFlag(name: String, value: Boolean) {

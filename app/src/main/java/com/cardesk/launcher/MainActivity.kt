@@ -186,6 +186,29 @@ class MainActivity : Activity() {
         // 只影响本进程，失败也不影响任何功能 —— 见 `core/HiddenApiCompat`。
         com.cardesk.launcher.core.HiddenApiCompat.applyOnStart(applicationContext)
 
+        // 领克 09（OSN09）**普通版首次默认策略**。
+        //
+        // 必须排在 `ensureGlobalDockStarted()` 之前 —— 只在 09 首次初始化时生效：
+        //  - 全局悬浮 Dock 默认关（普通 App 没有 2024 面板 / RRO 预留区）；
+        //  - 默认车模 05（SUV）；
+        //  - 默认媒体源不硬绑未安装的首选播放器；
+        //  - 氛围灯默认关（EX11 协议留 P1）。
+        //
+        // 820A / E03 的 system 包 `isOsn09` 恒为 false，这段是空操作。
+        runCatching {
+            val osn09 = com.cardesk.launcher.BuildConfig.OSN09_EDITION ||
+                com.cardesk.launcher.core.Platforms.isOsn09Device()
+            val applied = com.cardesk.launcher.core.Osn09Defaults.applyIfNeeded(
+                com.cardesk.launcher.core.Prefs(applicationContext),
+                osn09,
+            ) { pkg ->
+                runCatching { packageManager.getApplicationInfo(pkg, 0) != null }.getOrDefault(false)
+            }
+            if (osn09) {
+                Logx.i(LogTags.APP, "09 普通版初始化", "osn09" to true, "firstRunDefaults" to applied)
+            }
+        }.onFailure { Logx.w(LogTags.APP, "09 首次默认策略应用失败", it) }
+
         // 第九十三轮：先只挂启动页。**不要**在这里构造 LauncherView ——
         // 那是整条启动链里最重的一步，必须等启动页画出第一帧之后再做。
         showSplash()

@@ -37,6 +37,12 @@ android {
     // 而 targetSdk 29 拿得到 —— 车机天气主通路（车机天气 SDK）就是这么走的。
     compileSdk = 29
 
+    // BuildConfig 字段（OSN09_EDITION / APP_EDITION）需要显式开启。
+    // 这只多生成一个 BuildConfig 类，不改变任何既有构建产物的行为。
+    buildFeatures {
+        buildConfig = true
+    }
+
     defaultConfig {
         applicationId = pkgOverride.ifEmpty { "com.cardesk.launcher" }
         minSdk = 26
@@ -56,6 +62,13 @@ android {
         // 第一百三十三轮：仪表歌词投射的**真机式**验证需要 instrumented 测试
         // （要真的建一块副屏、真的往上面加窗口）。
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        // 构建身份标记（BuildConfig）。
+        //
+        // 默认是「非 09 普通版」：system / debug / release 三个既有变体都保持 false，
+        // 与改动前**语义完全相同**。只有 osn09 变体把它覆盖成 true。
+        buildConfigField("boolean", "OSN09_EDITION", "false")
+        buildConfigField("String", "APP_EDITION", "\"system\"")
     }
 
     // 平台签名（AOSP platform 测试密钥，与车机平台签名同一指纹）
@@ -102,6 +115,36 @@ android {
             // 发布脚本 `tools/release.sh` 出开发版时传 `-PcardeskSystemSuffix=-preview`；
             // 手动 `assembleSystem` 不传，保持仓库既有约定 `-system`。
             versionNameSuffix = (project.findProperty("cardeskSystemSuffix") as String?) ?: "-system"
+        }
+
+        // 领克 09（OSN / EX11）**普通 App** 变体。
+        //
+        // 关键约束（P0 硬要求，任何改动都不能破坏）：
+        // 1) 不加载 `app/src/system/`，合并后的 Manifest **绝不包含**
+        //    `android:sharedUserId="android.uid.system"`；
+        // 2) 保留主 Manifest 的标准 `CATEGORY_HOME` / `CATEGORY_LAUNCHER`，
+        //    装到 09 上可以被选成默认桌面；
+        // 3) 不触碰 `assembleSystem` / `tools/release.sh` 的既有行为；
+        // 4) 不引入 `ecarx.adaptapi.jar` 编译依赖（全仓仍为纯运行时反射）。
+        //
+        // 出包：`./gradlew assembleOsn09`
+        // 产物：app/build/outputs/apk/osn09/app-osn09.apk（versionName 带 `-osn09`）
+        create("osn09") {
+            initWith(getByName("release"))
+            isDebuggable = false
+            // 普通 App 也用平台签名：09 上能装、能被系统信任（但不带 sharedUserId，
+            // 不会被授予 uid 1000；平台签名只影响签名校验，不改变普通应用身份）。
+            // 没有 platform-key 时退回 debug 签名，保证 clone 下来能构建。
+            signingConfig = if (rootProject.file("platform-key/cardesk-platform.jks").exists()) {
+                signingConfigs.getByName("platform")
+            } else {
+                signingConfigs.getByName("debug")
+            }
+            applicationIdSuffix = ""
+            // 更新通道 / 诊断页一眼区分；普通版**永远不要**伪装成 system 包。
+            versionNameSuffix = (project.findProperty("cardeskOsn09Suffix") as String?) ?: "-osn09"
+            buildConfigField("boolean", "OSN09_EDITION", "true")
+            buildConfigField("String", "APP_EDITION", "\"osn09\"")
         }
     }
 
