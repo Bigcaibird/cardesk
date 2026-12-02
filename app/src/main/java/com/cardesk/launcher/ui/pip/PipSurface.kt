@@ -13,6 +13,7 @@ import android.graphics.drawable.Drawable
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
+import android.os.SystemClock
 import android.text.TextPaint
 import android.text.TextUtils
 import android.view.Gravity
@@ -889,6 +890,12 @@ class PipSurface(context: Context, private val pal: Palette) : FrameLayout(conte
     /** 连续几轮发现输出面丢失且重绑不成功（到 [SURFACE_LOST_LIMIT] 就重新下发启动）。 */
     private var surfaceLostStreak = 0
 
+    /** 上一次收到的「外部全屏窗口（360）」状态（`null` = 还没收到过，见 [onExternalOverlayState]）。 */
+    private var lastExternalOverlayOn: Boolean? = null
+
+    /** 上一次因「外部全屏窗口退出」补唤醒的时刻（开机计时，0 = 还没补过）。 */
+    private var lastOverlayWakeAt = 0L
+
     private val watchdog = object : Runnable {
         override fun run() {
             handler.postDelayed(this, WATCHDOG_INTERVAL_MS)
@@ -906,6 +913,9 @@ class PipSurface(context: Context, private val pal: Palette) : FrameLayout(conte
      */
     private val surfaceRecheck = Runnable {
         if (!isShown || !contentVisible) return@Runnable
+        // 验收阻断项 1：外部全屏覆盖层（360）显示期间连「体检 / 搬屏」也停手 ——
+        // 承载应用被盖住时本来可能停画，这时候搬 task 只会干扰倒车影像。
+        if (PipBlackHeal.suspendedByOverlay(lastExternalOverlayOn == true)) return@Runnable
         runCatching { checkDisplaySurface("可见-延迟") }
             .onFailure { Logx.w(LogTags.NAV_UI, "画中画输出面体检异常", it, "role" to role) }
         // —— 第321轮：再查一条「承载任务的 task 还在不在我们虚拟屏上」 ——
@@ -976,6 +986,98 @@ class PipSurface(context: Context, private val pal: Palette) : FrameLayout(conte
         }
     }
 
+    /**
+     * 外部全屏窗口（360 环影）状态变化 —— **退出时主动给画中画补一次唤醒**。
+     *
+     * ## 为什么加这一条（BUG-20261202-02）
+     *
+     * 用户报：「倒车激活 360，向前行驶 360 自动退出，导航画中画变成白屏；
+     * 点全屏再返回才恢复」。
+     *
+     * 360 的画面是**车机厂商的窗口**盖在桌面之上（`LauncherView` 的 360 回调注释），
+     * 桌面既不弹浮层也不缩放，`onStop` 多半不会来 —— 于是承载应用那边
+     * 「显示面被盖住 → 停画 / 面被销毁」这件事，桌面**收不到任何回调**。
+     * 看门狗虽然能兜住，但它 3 秒一轮、还要连续几帧才动手；这里直接用
+     * 「360 退出」这个免费事件补一次**轻量**恢复：
+     *
+     * 1. 先体检并重绑输出面（[checkDisplaySurface]，不重启应用）；
+     * 2. 再挂一次 onResume 唤醒（[ActivityEmbed.resumeHostedTask]，
+     *    `setFocusedStack` 限定在我们的虚拟屏上，不重发 Intent、不打断导航路线）。
+     *
+     * **不重拉应用、不重建承载面** —— 那是自愈的第二、三级动作，
+     * 留给看门狗在「轻量恢复没救回来」时按冷却升级。
+     *
+     * 抖动由 [PipResumeWake.shouldWakeAfterOverlay] 统一判（真退出 + 冷却），
+     * 这里只负责「有承载面、画中画可见、桌面在屏上」这三道前提。
+     *
+     * @param on 本次收到的 360 状态
+     */
+    fun onExternalOverlayState(on: Boolean) {
+        val was = lastExternalOverlayOn
+        lastExternalOverlayOn = on
+        // —— 验收阻断项 1：覆盖层显示期间**撤回排队中的唤醒** ——
+        //
+        // 真车实测 08:32:44 抖动：`on=true(44.529) → on=false(44.531) → on=true(44.744)`，
+        // 间隔 213ms < [OVERLAY_WAKE_DELAY_MS]（250ms）。退出那一下挂上的唤醒，
+        // 会在 360 **已经重新打开**之后执行 `setFocusedStack` —— 倒车影像被抢焦点。
+        // 所以覆盖层一出现就撤回调；`needsResumeWake` 保持为 true（这笔账还欠着），
+        // 等它真正退出时再补（见下面 `realExit` 分支）。
+        if (on) {
+            handler.removeCallbacks(resumeWakeRunnable)
+            Logx.d(
+                LogTags.NAV_UI,
+                "外部全屏窗口显示中：撤回画中画唤醒并暂停体检",
+                "pkg" to packageName,
+                "role" to role,
+            )
+            return
+        }
+        val now = SystemClock.elapsedRealtime()
+        val since = if (lastOverlayWakeAt == 0L) Long.MAX_VALUE else now - lastOverlayWakeAt
+        val realExit = was == true
+        if (!PipResumeWake.shouldWakeAfterOverlay(was, on, since)) {
+            // 真退出、但被冷却挡住（典型就是上面那种抖动：先挂唤醒 → 撤回 → 再退出）。
+            // 只要还有「欠着的唤醒」，就等覆盖层彻底退出后补一次，别把这次退出丢掉。
+            if (realExit && needsResumeWake && contentVisible && HomeForeground.isOnScreen) {
+                scheduleResumeWake("覆盖层退出（冷却内补）", OVERLAY_WAKE_DELAY_MS)
+            }
+            return
+        }
+        if (!ready || content == null || packageName.isBlank()) return
+        if (!contentVisible || !HomeForeground.isOnScreen) return
+        lastOverlayWakeAt = now
+        Logx.i(
+            LogTags.NAV_UI,
+            "外部全屏窗口退出：给画中画补一次唤醒",
+            "pkg" to packageName,
+            "role" to role,
+            "wakeRetries" to resumeWakeRetries,
+            "tag" to resumeWakeTag,
+        )
+        checkDisplaySurface("360 退出")
+        needsResumeWake = true
+        scheduleResumeWake("360 退出", OVERLAY_WAKE_DELAY_MS)
+    }
+
+    /**
+     * **同步**外部覆盖层状态，但不触发任何动作（换肤重建后补状态用）。
+     *
+     * 换肤 / 切日夜会 `build()` 出一整套新 View，`navPage.pip` 是新的 [PipSurface]，
+     * `lastExternalOverlayOn` 会回到 `null`。若那时 360 正开着：
+     *
+     * - 看门狗不会被拦住（覆盖层期间照常采样自愈 → 干扰倒车影像）；
+     * - 360 退出时 `shouldWakeAfterOverlay(wasOn = null, …)` 也不会认成「真退出」。
+     *
+     * 所以重建后由 [com.cardesk.launcher.ui.LauncherView] 把当前 360 状态同步过来。
+     * 只补状态、不排唤醒 —— 重建本身不该抢焦点。
+     *
+     * @param on 当前外部覆盖层（360 环影）是否显示
+     */
+    fun adoptExternalOverlayState(on: Boolean) {
+        lastExternalOverlayOn = on
+        if (on) handler.removeCallbacks(resumeWakeRunnable)
+    }
+
     private fun bindSurfaceWakeListeners(view: View, host: PipMirrorHost?) {
         val onDestroyed = {
             needsResumeWake = true
@@ -1015,6 +1117,8 @@ class PipSurface(context: Context, private val pal: Palette) : FrameLayout(conte
                 hostOnScreen = HomeForeground.isOnScreen,
                 hasContent = v != null,
                 pkgBlank = packageName.isBlank(),
+                // 覆盖层显示期间绝不抢焦点（兜底那道 removeCallbacks 之外的二次保险）
+                externalOverlayOn = lastExternalOverlayOn == true,
             )
             if (!should || v == null) return
             val woke = runCatching { ActivityEmbed.resumeHostedTask(v, packageName) }
@@ -1081,6 +1185,18 @@ class PipSurface(context: Context, private val pal: Palette) : FrameLayout(conte
         super.onDetachedFromWindow()
     }
 
+    /**
+     * 屏幕此刻亮着吗？（熄屏 / 待机时看门狗一律不动手）
+     *
+     * 熄屏时 `View.isShown` 不一定会变、`MainActivity` 也不一定走 `onStop`，
+     * 但像素采样拿到的必然是黑帧 —— 不挡这一下就会「熄屏后每 20 秒拉起一次承载应用」。
+     * 拿不到电源服务时按「亮着」处理（宁可少拦，也不要让看门狗永不工作）。
+     */
+    private fun screenInteractive(): Boolean = runCatching {
+        (context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager)
+            ?.isInteractive ?: true
+    }.getOrDefault(true)
+
     /** 看门狗的一轮检查。 */
     private fun checkProcess() {
         val pkg = packageName
@@ -1088,6 +1204,9 @@ class PipSurface(context: Context, private val pal: Palette) : FrameLayout(conte
         // 承载面不可见（导航页不在前台或处于离屏预热停放态）时不查，
         // 避免在首页误触发像素采样/黑屏自愈。
         if (!isShown || !contentVisible) return
+        // 屏幕没亮（熄屏 / 待机）时不查：那时采样拿到的黑帧不代表故障，
+        // 若照样自愈会把承载应用在用户看不见的时候反复拉起来。
+        if (!screenInteractive()) return
         // —— 第130轮：桌面不在前台 → 不做黑屏自愈 ——
         //
         // 用户点「全屏打开」把应用拉到全屏时，它的 task 确实从我们的
@@ -1095,7 +1214,38 @@ class PipSurface(context: Context, private val pal: Palette) : FrameLayout(conte
         // **抢回画中画**，打断用户正在用的全屏应用（比黑屏更烦人）。
         //
         // 桌面回到前台后（onResume）看门狗自然恢复工作，那时才该自愈。
-        if (!HomeForeground.isForeground) return
+        //
+        // —— BUG-20261202-02：闸门口径从「有焦点」改成「窗口还在屏上」 ——
+        //
+        // 旧口径是 `isForeground`（`onResume`/`onPause`）。可**画中画自己会抢焦点**：
+        // 承载应用一启动、或者用户点一下画中画，桌面就 `onPause`
+        // （第144轮已经把这个坑写进 [HomeForeground] 的注释里了）。
+        // 用户报的「360 退出 / 偏航重算之后白屏」，现场正是这个状态：
+        //
+        // ```
+        // 08:30:41.567 onPause
+        // 08:30:41.569 前台任务快照 top=1821:com.autonavi.amapautp.yh/...MainMapActivity
+        //              | 1823:com.ecarx.cardesk/... hasFocus=true
+        //              ← 之后 69 秒没有任何 onResume
+        // ```
+        //
+        // 桌面**没有 onStop**（窗口还在屏上、用户眼前就是它），只是焦点在承载应用那边。
+        // 旧闸门于是把看门狗整条关掉了 —— 像素采样、输出面体检、搬屏复查全都不跑，
+        // 画面白着也没人管，只能靠用户手动切全屏。这就是「永不自愈」的直接原因。
+        //
+        // 现在改用**窗口口径** `isOnScreen`（`onStart`/`onStop`）：
+        // 用户看得见桌面时才体检 —— 这正是 [HomeForeground] 里两个口径的分工。
+        // 原来那条「别把全屏应用抢回画中画」的前提依然成立：真全屏打开应用时
+        // 桌面会走 `onStop` ⇒ `isOnScreen=false` ⇒ 看门狗照样不动作。
+        if (!HomeForeground.isOnScreen) return
+        // —— 验收阻断项 1：外部全屏覆盖层（360 环影）显示期间**完全停手** ——
+        //
+        // 360 是厂商窗口盖在桌面之上，桌面收不到 onStop ⇒ isOnScreen / isShown 全为 true，
+        // 上面几道闸全都能过。承载应用被盖住时本来就可能停画，若照常采样，
+        // 倒车入库看 >12 秒就会被判成空帧 → 重发启动 / 重建承载面：
+        // 既**抢焦点、干扰倒车影像**，又把 STAGE_NONE→RELAUNCH→REBUILD 的配额提前用完。
+        // 判据与理由收在 [PipBlackHeal.suspendedByOverlay]（同一份语义，单测钉住）。
+        if (PipBlackHeal.suspendedByOverlay(lastExternalOverlayOn == true)) return
         // —— 第三百零六轮：先体检「承载面输出面」 ——
         //
         // 这是车机黑屏的**最常见成因**（VirtualDisplay 没有输出面），
@@ -1295,6 +1445,18 @@ class PipSurface(context: Context, private val pal: Palette) : FrameLayout(conte
             // 那时的盲帧说明不了问题，所以先按当前路线与窗口透明度判断能不能认。
             consecutiveBlind = probe.consecutiveBlind,
             blindMeansLost = PipBlackHeal.blindCanMeanLost(activeMode, translucentWindow),
+            // —— BUG-20261202-02：整片没有结构（只剩容器底色）也算「没有画面」 ——
+            //
+            // 日间白屏就是这种形态：采样看得见、亮度很高、但一个结构都没有。
+            // 老判据（黑 / 盲 / task 归属）全都够不着，于是永远不自愈。
+            //
+            // 验收阻断项 2 起分两档：非黑空帧免检，发黑的空帧要过「渲染路线 / 见过画面」闸
+            //（LAYER 路线下的黑洞与夜间深灰底在像素上无法区分）。
+            consecutiveBlank = probe.consecutiveBlank,
+            consecutiveBrightBlank = probe.consecutiveBrightBlank,
+            darkBlankCanMeanLost = PipBlackHeal.darkBlankCanMeanLost(activeMode),
+            // 覆盖层显示期间一律不动手（看门狗已提前 return，这里是二次保险）。
+            externalOverlayOn = lastExternalOverlayOn == true,
         )
         when (decision.action) {
             PipBlackHeal.Action.NONE -> return
@@ -1309,6 +1471,8 @@ class PipSurface(context: Context, private val pal: Palette) : FrameLayout(conte
                     "reason" to decision.reason,
                     "streak" to probe.consecutiveBlack,
                     "blind" to probe.consecutiveBlind,
+                    "blank" to probe.consecutiveBlank,
+                    "brightBlank" to probe.consecutiveBrightBlank,
                     "samples" to probe.samples,
                 )
                 // 一次黑屏只自愈一次：清掉计数，也忘掉「见过非黑画面」
@@ -1326,6 +1490,8 @@ class PipSurface(context: Context, private val pal: Palette) : FrameLayout(conte
                     "role" to role,
                     "reason" to decision.reason,
                     "blind" to probe.consecutiveBlind,
+                    "blank" to probe.consecutiveBlank,
+                    "brightBlank" to probe.consecutiveBrightBlank,
                 )
                 probe.markHealed()
                 rebuildContent()
@@ -1920,6 +2086,15 @@ class PipSurface(context: Context, private val pal: Palette) : FrameLayout(conte
         /** 首次唤醒未拿到虚拟屏栈时的重试间隔与上限。 */
         const val RESUME_WAKE_RETRY_MS = 350L
         const val RESUME_WAKE_MAX_RETRIES = 2
+
+        /**
+         * 外部全屏窗口（360）退出后**多久**补这次唤醒（BUG-20261202-02）。
+         *
+         * 250ms 是「厂商窗口真的撤掉、焦点回到桌面」的经验延迟；
+         * 太早唤醒会被随后又出现的窗口盖回去（车机上偶发 `true→false→true` 抖动，
+         * 抖动本身由 [PipResumeWake.shouldWakeAfterOverlay] 的冷却吃掉）。
+         */
+        const val OVERLAY_WAKE_DELAY_MS = 250L
 
         /** 连续几次没找到进程才动手（是 miss 1 软恢复、miss 2 重建；这里更保守）。 */
         const val WATCHDOG_MISS_LIMIT = 3

@@ -29,12 +29,20 @@ class PipBlackHealTest {
         taskOffDisplay: Boolean = false,
         consecutiveBlack: Int = PipBlackHeal.BLACK_STREAK_LIMIT,
         sinceLastHealMs: Long = Long.MAX_VALUE,
+        consecutiveBlank: Int = 0,
+        consecutiveBrightBlank: Int = 0,
+        darkBlankCanMeanLost: Boolean = false,
+        externalOverlayOn: Boolean = false,
     ) = PipBlackHeal.decide(
         healStage = healStage,
         sawContent = sawContent,
         taskOffDisplay = taskOffDisplay,
         consecutiveBlack = consecutiveBlack,
         sinceLastHealMs = sinceLastHealMs,
+        consecutiveBlank = consecutiveBlank,
+        consecutiveBrightBlank = consecutiveBrightBlank,
+        darkBlankCanMeanLost = darkBlankCanMeanLost,
+        externalOverlayOn = externalOverlayOn,
     )
 
     // ---------------------------------------------------------------- 判据
@@ -200,5 +208,232 @@ class PipBlackHealTest {
         assertFalse(PipBlackHeal.isTaskOffDisplay(ourDisplayId = null, taskDisplayIds = listOf(0)))
         // 一个 task 都没找到 → 不知道 → 不判黑
         assertFalse(PipBlackHeal.isTaskOffDisplay(ourDisplayId = 24, taskDisplayIds = emptyList()))
+    }
+
+    // ---------------------------------------------------------------- 空帧（BUG-20261202-02）
+    //
+    // 用户报：倒车 360 退出 / 偏航重算之后导航画中画**日间白屏、夜间黑屏**，
+    // 点全屏再返回才恢复。白屏时窗口缓冲里是不透明的卡面底色 ——
+    // 不黑也不透明，老判据全都够不着 ⇒ 自愈永不触发。
+
+    @Test
+    fun `连续非黑空帧够了就自愈_无需见过画面`() {
+        val d = decide(
+            // 关键：白屏现场**一次都没见过应用画面**（承载应用停画之后就是一块底），
+            // 黑帧那条判据的防误判闸（sawContent）在这里永远过不了。
+            sawContent = false,
+            consecutiveBlack = 0,
+            consecutiveBlank = PipBlackHeal.BLANK_STREAK_LIMIT,
+            // 日间白底那一档才是「免检」的：黑洞不会白得发亮（验收阻断项 2）。
+            consecutiveBrightBlank = PipBlackHeal.BLANK_STREAK_LIMIT,
+        )
+        assertEquals(PipBlackHeal.Action.RELAUNCH, d.action)
+        assertTrue("理由要写清「只剩容器底色」，真车日志才看得懂", d.reason.contains("容器底色"))
+    }
+
+    @Test
+    fun `空帧不够多就不动作`() {
+        assertEquals(
+            PipBlackHeal.Action.NONE,
+            decide(
+                sawContent = false,
+                consecutiveBlack = 0,
+                consecutiveBlank = PipBlackHeal.BLANK_STREAK_LIMIT - 1,
+            ).action,
+        )
+    }
+
+    @Test
+    fun `空帧阈值比黑帧宽一档`() {
+        assertTrue(
+            "空帧是弱证据（应用可能自己画了纯色页），要比黑帧更耐心",
+            PipBlackHeal.BLANK_STREAK_LIMIT > PipBlackHeal.BLACK_STREAK_LIMIT,
+        )
+        assertTrue(
+            "但也不能等到用户自己发现（看门狗 3s 一轮 → 4 帧≈12s）",
+            PipBlackHeal.BLANK_STREAK_LIMIT <= 6,
+        )
+    }
+
+    @Test
+    fun `空帧自愈同样受冷却与分级约束`() {
+        assertEquals(
+            "冷却没过就不动手 —— 别把承载应用连着唤醒",
+            PipBlackHeal.Action.NONE,
+            decide(
+                sawContent = false,
+                consecutiveBlack = 0,
+                consecutiveBlank = PipBlackHeal.BLANK_STREAK_LIMIT,
+                sinceLastHealMs = PipBlackHeal.COOLDOWN_FIRST_MS - 1,
+            ).action,
+        )
+        assertEquals(
+            "重发启动没救回来 → 升级成重建承载面（等效用户手动切全屏再返回）",
+            PipBlackHeal.Action.REBUILD,
+            decide(
+                healStage = PipBlackHeal.STAGE_RELAUNCH,
+                sawContent = false,
+                consecutiveBlack = 0,
+                consecutiveBlank = PipBlackHeal.BLANK_STREAK_LIMIT,
+            ).action,
+        )
+        assertEquals(
+            "重建过还空 → 放弃，绝不无限重建",
+            PipBlackHeal.Action.NONE,
+            decide(
+                healStage = PipBlackHeal.STAGE_REBUILD,
+                sawContent = false,
+                consecutiveBlack = 0,
+                consecutiveBlank = PipBlackHeal.BLANK_STREAK_LIMIT,
+            ).action,
+        )
+    }
+
+    @Test
+    fun `空帧阈值置零时这条判据不生效`() {
+        val d = PipBlackHeal.decide(
+            healStage = PipBlackHeal.STAGE_NONE,
+            sawContent = false,
+            taskOffDisplay = false,
+            consecutiveBlack = 0,
+            sinceLastHealMs = Long.MAX_VALUE,
+            consecutiveBlank = 99,
+            blankStreakLimit = 0,
+        )
+        assertEquals("留一个关闸的口子（排障 / 特殊机型）", PipBlackHeal.Action.NONE, d.action)
+    }
+
+    // ------------------------------------------------- 验收阻断项 2：黑 != 空 / 路线闸门
+
+    /**
+     * 验收阻断项 2 的核心回归：**不透明窗口黑洞**（`0xFF000000`，`sawContent=false`）
+     * 在 `LAYER` 路线上不能 12 秒后就把正常应用重启掉 —— 那是第 130 轮踩过的坑。
+     */
+    @Test
+    fun `LAYER路线下 没见过画面的纯黑空帧不误触发`() {
+        val d = decide(
+            sawContent = false,
+            consecutiveBlack = 0,
+            consecutiveBlank = PipBlackHeal.BLANK_STREAK_LIMIT,
+            consecutiveBrightBlank = 0,
+            darkBlankCanMeanLost = false, // LAYER：黑可能是「采不到图层」，不是「没画」
+        )
+        assertEquals(PipBlackHeal.Action.NONE, d.action)
+    }
+
+    /**
+     * 同一串黑空帧，在 `MIRROR` 路线下就是**真·夜间黑屏**：
+     * `TextureView` 把画面画进我们自己的窗口缓冲，采样看到的黑色就是事实。
+     */
+    @Test
+    fun `MIRROR路线下 没见过画面的夜间黑屏正确触发空帧自愈`() {
+        val d = decide(
+            sawContent = false,
+            consecutiveBlack = 0,
+            consecutiveBlank = PipBlackHeal.BLANK_STREAK_LIMIT,
+            consecutiveBrightBlank = 0,
+            darkBlankCanMeanLost = true,
+        )
+        assertEquals(PipBlackHeal.Action.RELAUNCH, d.action)
+        assertTrue("理由要能看出是「整片没有结构」", d.reason.contains("整片没有结构"))
+    }
+
+    /** 日间白底那种**非黑**空帧不可能是采样黑洞 ⇒ 任何路线都免 `sawContent`。 */
+    @Test
+    fun `LAYER路线下 日间白底空帧不需要见过画面`() {
+        val d = decide(
+            sawContent = false,
+            consecutiveBlack = 0,
+            consecutiveBlank = PipBlackHeal.BLANK_STREAK_LIMIT,
+            consecutiveBrightBlank = PipBlackHeal.BLANK_STREAK_LIMIT,
+            darkBlankCanMeanLost = false,
+        )
+        assertEquals(PipBlackHeal.Action.RELAUNCH, d.action)
+    }
+
+    /** `LAYER` 下已经见过画面：黑空帧说明「刚才还能画、现在没画了」⇒ 可以自愈。 */
+    @Test
+    fun `LAYER路线下 见过画面后的黑空帧可以自愈`() {
+        assertEquals(
+            PipBlackHeal.Action.RELAUNCH,
+            decide(
+                sawContent = true,
+                consecutiveBlack = 0,
+                consecutiveBlank = PipBlackHeal.BLANK_STREAK_LIMIT,
+                consecutiveBrightBlank = 0,
+                darkBlankCanMeanLost = false,
+            ).action,
+        )
+    }
+
+    /** `LAYER` 下已经重发过一次启动（stage=RELAUNCH）：不再等画面证据，直接升级重建。 */
+    @Test
+    fun `LAYER路线下 已重发过启动的黑空帧升级重建`() {
+        assertEquals(
+            PipBlackHeal.Action.REBUILD,
+            decide(
+                healStage = PipBlackHeal.STAGE_RELAUNCH,
+                sawContent = false,
+                consecutiveBlack = 0,
+                consecutiveBlank = PipBlackHeal.BLANK_STREAK_LIMIT,
+                consecutiveBrightBlank = 0,
+                darkBlankCanMeanLost = false,
+            ).action,
+        )
+    }
+
+    @Test
+    fun `暗色有结构的帧不会把空帧计数顶上去`() {
+        // 采样侧保证 consecutiveBlank 只由 featureless 帧累加（PipSampleGate.nextBlankStreak），
+        // 所以「有结构的暗帧」根本不会让 decide 看到 blank 计数 —— 这里钉住判定侧不叠加：
+        assertEquals(
+            PipBlackHeal.Action.NONE,
+            decide(
+                sawContent = false,
+                consecutiveBlack = PipBlackHeal.BLACK_STREAK_LIMIT, // 黑帧到了，但没见过画面
+                consecutiveBlank = 0,
+                consecutiveBrightBlank = 0,
+            ).action,
+        )
+    }
+
+    // ------------------------------------------------- 验收阻断项 1：360 覆盖期间停手
+
+    /**
+     * 倒车入库看 360 超过 12 秒：覆盖层显示期间**一律不动手**，
+     * 否则会抢焦点干扰倒车影像，还把自愈配额提前用光。
+     */
+    @Test
+    fun `外部全屏覆盖层显示期间 看门狗判定与自愈都停手`() {
+        // 证据拉满（task 跑了 + 连续黑帧 + 连续空帧）也不许动。
+        val d = decide(
+            sawContent = true,
+            taskOffDisplay = true,
+            consecutiveBlack = PipBlackHeal.BLACK_STREAK_LIMIT,
+            consecutiveBlank = PipBlackHeal.BLANK_STREAK_LIMIT,
+            consecutiveBrightBlank = PipBlackHeal.BLANK_STREAK_LIMIT,
+            darkBlankCanMeanLost = true,
+            externalOverlayOn = true,
+        )
+        assertEquals(PipBlackHeal.Action.NONE, d.action)
+        assertTrue("理由要能看出是 360 覆盖层挡的", d.reason.contains("360"))
+        assertTrue(PipBlackHeal.suspendedByOverlay(true))
+        assertTrue("覆盖层没开时不能误挡", !PipBlackHeal.suspendedByOverlay(false))
+    }
+
+    @Test
+    fun `发黑的空帧能不能当证据 由渲染路线决定`() {
+        assertTrue(
+            "MIRROR：画面画进我们自己的窗口缓冲，黑就是真的黑",
+            PipBlackHeal.darkBlankCanMeanLost(com.cardesk.launcher.core.PipRenderPlan.Mode.MIRROR),
+        )
+        assertFalse(
+            "LAYER：独立图层 + 不透明窗口可能采到黑洞，不能认",
+            PipBlackHeal.darkBlankCanMeanLost(com.cardesk.launcher.core.PipRenderPlan.Mode.LAYER),
+        )
+        assertFalse(
+            "没有承载面（降级卡片）⇒ 判不准",
+            PipBlackHeal.darkBlankCanMeanLost(null),
+        )
     }
 }

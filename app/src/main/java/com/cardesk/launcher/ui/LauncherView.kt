@@ -1018,6 +1018,22 @@ class LauncherView(context: Context) : FrameLayout(context) {
         // （画面由车机厂商的 AVM/PAC 窗口盖在 launcher 之上）。
         VehicleController.on360State = { on ->
             Logx.i(LogTags.CAM360, "360 状态变化（桌面不弹任何浮层）", "on" to on)
+            // —— BUG-20261202-02：360 **退出**这一下顺手给画中画补一次唤醒 ——
+            //
+            // 用户报：倒车 360 退出 / 偏航重算之后导航画中画白屏（夜间黑屏），
+            // 要点全屏再返回才恢复。360 的画面是厂商窗口盖在桌面之上，
+            // 桌面生命周期收不到任何回调 —— 但「360 退出」这个事件本身是免费的。
+            // 用它补一次轻量唤醒（重绑输出面 + 聚焦承载栈，不重启应用、不重发 Intent），
+            // 承载应用就不用等看门狗那 12 秒才发现自己该重画。
+            //
+            // 去重与冷却都在 [PipSurface.onExternalOverlayState] 里
+            // （车机通道每轮询都会回调一次，`on=false` 是常态，不能每次都动）。
+            if (::navPage.isInitialized) {
+                runCatching { navPage.pip.onExternalOverlayState(on) }
+                    .onFailure { Logx.w(LogTags.NAV_UI, "360 状态变化后唤醒画中画失败", it) }
+                runCatching { navPage.pipSecondary.onExternalOverlayState(on) }
+                    .onFailure { Logx.w(LogTags.NAV_UI, "360 状态变化后唤醒副画中画失败", it) }
+            }
             refresh()
         }
         // 车身状态（车门 / 引擎盖 / 后备箱）变化：立刻刷新车况卡。
@@ -1770,6 +1786,14 @@ class LauncherView(context: Context) : FrameLayout(context) {
         carried.secondary?.let { carried ->
             navPage.pipSecondary.adoptContent(carried.view, carried.pkg, carried.host)
         }
+        // BUG-20261202-02（验收阻断项 1）：换肤 / 切日夜会 new 出一整套新的 [PipSurface]，
+        // 它的「外部覆盖层状态」是空的。如果这一刻 **360 正开着**：
+        //   · 看门狗不会被拦住（覆盖层期间照常采样自愈 → 干扰倒车影像、提前耗尽自愈配额）；
+        //   · 360 退出时也认不出「真退出」（wasOn=null），不会补唤醒。
+        // 所以重建后把当前 360 状态同步过去（只补状态，不排唤醒 —— 重建本身不该抢焦点）。
+        val camera360On = runCatching { VehicleController.is360On }.getOrDefault(false)
+        navPage.pip.adoptExternalOverlayState(camera360On)
+        navPage.pipSecondary.adoptExternalOverlayState(camera360On)
         // 抽屉是**浮层**，不是整页
         mark("build:navPage")
         // 第191轮：抽屉页**按需构造**（见 [ensureDrawerPage]）。

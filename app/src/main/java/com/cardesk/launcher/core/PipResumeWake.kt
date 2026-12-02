@@ -22,6 +22,43 @@ package com.cardesk.launcher.core
  */
 object PipResumeWake {
 
+    /**
+     * 「外部全屏窗口刚退出」后允许补一次唤醒的最小间隔（毫秒）。
+     *
+     * 360 环影的状态回调**不是只报变化**：车机通道每轮询一次就回调一次
+     * （真车诊断包里 `on=false` 每分钟好几条），退出瞬间还会抖出 `true→false→true→false`。
+     * 8 秒足够吃掉这种抖动，又不会把「用户其实想再开一次 360」拖太久。
+     */
+    const val OVERLAY_WAKE_COOLDOWN_MS = 8_000L
+
+    /**
+     * 「外部全屏窗口（360 环影）刚退出」这一下，要不要给画中画补一次唤醒？
+     *
+     * ## 为什么单独一条闸门
+     *
+     * 360 的画面是**车机厂商的窗口**盖在桌面上（`LauncherView` 的 360 回调注释：
+     * 桌面不弹浮层、不缩放），桌面自己的 `onStop`/`onPause` 不一定会来，所以「360 退出」这个**事件**
+     * 是我们唯一能拿到的、免费的时机。用它补一次 onResume 唤醒，
+     * 承载应用就不用等看门狗（3 秒一轮 + 4 帧阈值）才发现自己该重画。
+     *
+     * 三道闸：
+     * - **必须是真退出**（`wasOn == true && nowOn == false`）——
+     *   首次回调（`wasOn == null`）不动手，重复的 `false` 也不动手；
+     * - **距上次唤醒够久**（[cooldownMs]）—— 抖动不会连打两次；
+     * - 其余（有承载面 / 画中画可见 / 桌面在屏上）由调用方判。
+     *
+     * @param wasOn 上一次收到的 360 状态（`null` = 还没收到过）
+     * @param nowOn 这一次收到的 360 状态
+     * @param sinceLastWakeMs 距上次「外部窗口退出唤醒」的毫秒数（`Long.MAX_VALUE` = 从没做过）
+     * @param cooldownMs 冷却
+     */
+    fun shouldWakeAfterOverlay(
+        wasOn: Boolean?,
+        nowOn: Boolean,
+        sinceLastWakeMs: Long,
+        cooldownMs: Long = OVERLAY_WAKE_COOLDOWN_MS,
+    ): Boolean = wasOn == true && !nowOn && sinceLastWakeMs >= cooldownMs
+
     /** `IActivityManager.getAllStackInfos()` 拍平后的单条栈快照。 */
     data class StackTarget(
         val stackId: Int,
@@ -40,11 +77,15 @@ object PipResumeWake {
     /**
      * 当前是否应当执行一次「补 onResume 唤醒」。
      *
-     * 五道闸全过才动手：
+     * 六道闸全过才动手：
      * - [needsWake]：确实经历过 `onStop` / surface 销毁重建或离屏冷启（避免反复抢焦点）；
      * - [contentVisible]：导航页画中画此刻正在屏幕上可见（绝不在首页偷焦点）；
      * - [hostOnScreen]：桌面窗口在屏幕上（绝不打断前台全屏应用）；
-     * - [hasContent] 且 [!pkgBlank]：承载面和包名有效。
+     * - [hasContent] 且 [!pkgBlank]：承载面和包名有效；
+     * - [!externalOverlayOn]：**外部全屏覆盖层（360 环影）没开着** ——
+     *   倒车影像盖在桌面之上时 `hostOnScreen` 仍为 true（桌面收不到 `onStop`），
+     *   光靠它会漏判；在倒车画面里 `setFocusedStack` 抢焦点是**行车安全**问题
+     *   （验收阻断项 1）。
      */
     fun shouldWake(
         needsWake: Boolean,
@@ -52,7 +93,9 @@ object PipResumeWake {
         hostOnScreen: Boolean,
         hasContent: Boolean,
         pkgBlank: Boolean,
-    ): Boolean = needsWake && contentVisible && hostOnScreen && hasContent && !pkgBlank
+        externalOverlayOn: Boolean = false,
+    ): Boolean = needsWake && contentVisible && hostOnScreen && hasContent && !pkgBlank &&
+        !externalOverlayOn
 
     /**
      * 从系统全部栈里挑出**严格落在我们虚拟屏 [ourDisplayId] 上**的承载栈。
