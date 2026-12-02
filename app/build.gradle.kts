@@ -81,8 +81,20 @@ android {
     // 且系统信任该证书（AOSP platform 证书）时才会被授予 uid 1000 与签名级权限。
     buildTypes {
         release {
-            isMinifyEnabled = false
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // 保守 R8（2026-12-02）：只做「删未用代码/资源」，**不混淆、不优化**。
+            //
+            // 车机侧大量链路是反射调私有 SDK（com.ecarx.* / android.app.ActivityView /
+            // WindowManagerService …），混淆或优化会改类名、内联/裁剪方法，反射直接失效。
+            // 所以这里开 shrink、关 obfuscate/optimize，规则见 app/proguard-rules.pro：
+            //   - 全量 keep 本应用与 com.ecarx.* 的类与成员；
+            //   - 保留 SourceFile/LineNumberTable，崩溃堆栈仍是可读的文件名:行号。
+            // system 变体 initWith(release)，因此同样继承这套保守 R8。
+            //
+            // 默认规则用 proguard-android.txt（它本身带 -dontoptimize，且不混淆），
+            // 再叠加自定义规则；不用 -optimize.txt，避免优化器动到反射目标。
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android.txt"), "proguard-rules.pro")
         }
         create("system") {
             // 继承 release 而非 debug：关闭 debuggable，解锁 Android 9 ART 完整 AOT/JIT 优化，
