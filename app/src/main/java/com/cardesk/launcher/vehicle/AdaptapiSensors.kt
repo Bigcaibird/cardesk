@@ -3,6 +3,7 @@ package com.cardesk.launcher.vehicle
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import com.cardesk.launcher.core.Platforms
 import com.cardesk.launcher.core.log.LogTags
 import com.cardesk.launcher.core.log.Logx
 import java.lang.reflect.Method
@@ -301,6 +302,18 @@ object AdaptapiSensors {
         SENSOR_MAINTENANCE_KM,
     ) + RANGE_SENSORS + EVENT_SENSORS
 
+    /**
+     * 本次运行要监听的传感器列表。
+     *
+     * 领克 09 额外注册车外环温 `SENSOR_TYPE_TEMPERATURE_AMBIENT (1051392)`：
+     * 09 的 `SensorNew.java:114-129` **已实现**这个传感器（820A 未实现），
+     * 可以驱动状态栏 / 车辆页的车外温度。
+     *
+     * 820A / E03 仍传 `osn09=false`，返回列表与改动前完全一致。
+     */
+    fun listenedSensorsFor(osn09: Boolean): IntArray =
+        if (osn09) LISTENED_SENSORS + SENSOR_TEMP_AMBIENT else LISTENED_SENSORS
+
     /** 反射用：`int` 的原始类型。 */
     private val INT_CLASS: Class<*> = Int::class.javaPrimitiveType ?: Int::class.java
 
@@ -361,11 +374,8 @@ object AdaptapiSensors {
     /**
      * 环温（℃）；[Int.MIN_VALUE] = 不可读。
      *
-     * **当前恒为「不可读」**：`ISensor` 那条通道上的环温传感器（1051392）
-     * 在 SDK 里没有实现（`getSensorLatestValue` 恒 -1.0f、`registerListener` 直接 false），
-     * 所以这里**不会**再有环温值进来 —— 理由见 [SENSOR_TEMP_AMBIENT]。
-     *
-     * 字段先留着：以后接上属性通道 `ENV_OUTSIDE_TEMPERATURE` 时直接复用。
+     * - **09（OSN09）**：`SensorNew.java:114-129` 已实现 1051392，会正常写入；
+     * - **820A**：SDK 未实现（恒 -1.0f / 注册失败），保持不可读（与改动前一致）。
      */
     private val ambientC = AtomicInteger(Int.MIN_VALUE)
 
@@ -491,12 +501,23 @@ object AdaptapiSensors {
             Logx.w(LogTags.SIGNAL, "ISensor 监听不是接口", "reason" to lastError)
             return
         }
+        // 动态代理的 equals/hashCode 必须自己实现。
+        //
+        // 车机 SDK 内部把监听者放进 HashSet / HashMap 时（09 `SensorImpl` 注册表就是），
+        // 会调用 proxy.hashCode()/equals()。InvocationHandler 对未处理的方法返回 null，
+        // 而 hashCode 的返回类型是 int —— 拆箱 null 直接抛
+        // `InvocationTargetException: null`（诊断包里「事件型传感器重复注册异常」的根因）。
+        val proxyRef = arrayOfNulls<Any>(1)
         val proxy = Proxy.newProxyInstance(listenerIface.classLoader, arrayOf(listenerIface)) { _, method, args ->
             when (method.name) {
+                "equals" -> args?.getOrNull(0)?.let { it === proxyRef[0] } ?: false
+                "hashCode" -> System.identityHashCode(proxyRef[0])
+                "toString" -> "CarDeskISensorListener"
                 "onSensorValueChanged" -> {
                     val id = args?.getOrNull(0) as? Int ?: 0
                     val v = args?.getOrNull(1) as? Float ?: Float.NaN
                     dispatch(id, v)
+                    null
                 }
                 "onSensorEventChanged" -> {
                     val id = args?.getOrNull(0) as? Int ?: return@newProxyInstance null
@@ -506,24 +527,32 @@ object AdaptapiSensors {
                     } else {
                         probeOne(id)
                     }
+                    null
                 }
                 "onSensorSupportChanged" -> {
                     // 支持状态变了 → 重新拉一次最新值/事件
                     val id = args?.getOrNull(0) as? Int ?: return@newProxyInstance null
                     probeOne(id)
+                    null
                 }
+                else -> null
             }
-            null
         }
+        proxyRef[0] = proxy
         listener = proxy
         // 油量 + 总里程 + 续航。
-        // 环温（1051392）**不在这个列表里**：SDK 里 `getSensorLatestValue` 没有它的 case
-        // （恒 -1.0f）、`registerListener` 也不让它注册，注册它只会多一条
-        // 「注册失败」的日志，却拿不到任何环温 —— 理由见 [SENSOR_TEMP_AMBIENT]。
+        // 环温（1051392）**只对 09 追加**：820A 的 SDK 没实现它（恒 -1.0f、注册失败），
+        // 09 的 `SensorNew.java:114-129` 已实现 —— 见 [listenedSensorsFor]。
         //
         // 总里程（1050368）在 SDK 里是**完整实现**的（取值 / 支持判定 / 注册 / 变化回调），
         // 所以它和续航一样能注册成功 —— 理由见 [SENSOR_ODOMETER_KM]。
-        for (id in LISTENED_SENSORS) {
+        for (id in listenedSensorsFor(Platforms.isOsn09Device())) {
+            // 同一个 id 只注册一次：SDK 对事件型传感器重复注册会抛
+            // `InvocationTargetException`，而且重复回调会把状态刷成抖动。
+            if (id in registeredIds) {
+                Logx.d(LogTags.SIGNAL, "传感器监听已注册，跳过重复注册", "id" to id, "name" to sensorName(id))
+                continue
+            }
             val ok = runCatching {
                 register.invoke(s, proxy, id) as? Boolean ?: true
             }.getOrElse {
@@ -651,6 +680,10 @@ object AdaptapiSensors {
         readLatest(s, SENSOR_MAINTENANCE_KM)?.let { dispatch(SENSOR_MAINTENANCE_KM, it) }
         readLatest(s, SENSOR_PM25_INDOOR)?.let { dispatch(SENSOR_PM25_INDOOR, it) }
         readLatest(s, SENSOR_AQI_INDOOR)?.let { dispatch(SENSOR_AQI_INDOOR, it) }
+        // 09 的环温是**已实现**的传感器；820A/E03 不读它（读也恒 -1.0f）。
+        if (Platforms.isOsn09Device()) {
+            readLatest(s, SENSOR_TEMP_AMBIENT)?.let { dispatch(SENSOR_TEMP_AMBIENT, it) }
+        }
         for (id in EVENT_SENSORS) {
             readEvent(s, id)?.let { dispatchEvent(id, it) }
         }
@@ -709,7 +742,11 @@ object AdaptapiSensors {
     }
 
     private fun dispatch(id: Int, raw: Float) {
-        if (raw.isNaN() || raw == Float.MIN_VALUE) return
+        // 统一哨兵过滤：NaN / Infinite / Float.MAX_VALUE / MIN_VALUE 一律不进状态。
+        if (!SensorSanitizer.isUsable(raw)) {
+            Logx.d(LogTags.SIGNAL, "传感器哨兵值（忽略）", "id" to id, "name" to sensorName(id), "raw" to raw)
+            return
+        }
         when (id) {
             SENSOR_FUEL_LEVEL -> {
                 // 第六十四轮：`raw <= 0` 是车端的**占位值**，不是「油箱空了」。
@@ -729,8 +766,12 @@ object AdaptapiSensors {
             SENSOR_ENDURANCE_KM -> publishRangeKm("sensor.$id", raw)
             SENSOR_ODOMETER_KM -> publishOdometerKm("sensor.$id", raw)
             SENSOR_CAR_SPEED -> if (raw >= 0f) speedKmh.set(Math.round(raw))
-            SENSOR_PM25_INDOOR -> if (raw >= 0f) pm25Indoor.set(Math.round(raw))
-            SENSOR_AQI_INDOOR -> if (raw >= 0f) aqiIndoor.set(Math.round(raw))
+            SENSOR_PM25_INDOOR -> SensorSanitizer.sanitizePm25(raw)?.let { pm25Indoor.set(it) }
+            // AQI：旧代码只判 `raw >= 0f`，Float.MAX_VALUE 被 round 成 Int.MAX_VALUE，
+            // 车辆页显示 2147483647，还会误触发自动任务 COND_AQI_GT。
+            SENSOR_AQI_INDOOR -> SensorSanitizer.sanitizeAqi(raw)?.let { aqiIndoor.set(it) }
+            // 09 原生车外环温（1051392）；-60..100 之外的哨兵值一律丢弃。
+            SENSOR_TEMP_AMBIENT -> SensorSanitizer.sanitizeAmbientC(raw)?.let { ambientC.set(it) }
             SENSOR_MAINTENANCE_KM -> if (raw > 0f && raw <= 32000f) maintenanceKm.set(Math.round(raw))
         }
     }
@@ -1063,10 +1104,7 @@ object AdaptapiSensors {
     /**
      * 环温（℃）；[Int.MIN_VALUE] = 不可读。
      *
-     * **恒为 [Int.MIN_VALUE]（不可读）** —— `ISensor` 上的环温传感器在 SDK 里
-     * 没有实现，不能把它当环温来源；正确的路径是属性通道
-     * `ENV_OUTSIDE_TEMPERATURE = 291505923`（`VehicleIds.ENV_OUTSIDE_TEMPERATURE`），
-     * 本次不接。
+     * 09 上由 `SENSOR_TEMP_AMBIENT (1051392)` 驱动；820A 仍为不可读。
      */
     fun ambientTempC(): Int = ambientC.get()
 

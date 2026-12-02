@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import com.cardesk.launcher.BuildConfig
 import com.cardesk.launcher.core.SystemOps
 import com.cardesk.launcher.core.log.LogTags
 import com.cardesk.launcher.core.log.Logx
@@ -74,6 +75,27 @@ object AppUpdate {
     /** 开发版更新清单的路径（R2 对象 key）。 */
     const val MANIFEST_PATH_PREVIEW = "cardesk/preview/latest.json"
 
+    /**
+     * 领克 09 **普通版**的独立更新清单（R2 对象 key）。
+     *
+     * ## 为什么必须独立
+     *
+     * `cardesk/latest.json` 指向的是带 `android:sharedUserId="android.uid.system"`
+     * 的 **system 包**（平台签名 + uid 1000）。09 普通 App 既装不上那个包，
+     * 也不会被系统授予 uid 1000；更糟的是反过来：820A/E03 如果拉到普通包，
+     * 会失去系统权限。所以两条发布通道**物理隔离**：
+     *
+     * - 820A / E03 system：`cardesk/latest.json`（[MANIFEST_PATH]）；
+     * - 09 普通版：`osn09/latest.json`（本常量）。
+     */
+    const val MANIFEST_PATH_OSN09 = "osn09/latest.json"
+
+    /** 09 普通版开发通道清单（R2 对象 key）。 */
+    const val MANIFEST_PATH_OSN09_PREVIEW = "osn09/preview/latest.json"
+
+    /** 09 普通版正式通道清单的完整地址。 */
+    const val MANIFEST_URL_OSN09 = "https://$R2_HOST/$MANIFEST_PATH_OSN09"
+
     /** 把任意输入归一成已知通道（空/未知一律当正式版，别让脏数据把用户带到开发版）。 */
     fun normalizeChannel(raw: String?): String =
         if (raw?.trim()?.equals(CHANNEL_PREVIEW, ignoreCase = true) == true) {
@@ -86,12 +108,30 @@ object AppUpdate {
     fun channelLabel(raw: String?): String =
         if (normalizeChannel(raw) == CHANNEL_PREVIEW) "开发版" else "正式版"
 
-    /** 通道对应的清单路径（R2 对象 key）。 */
-    fun manifestPath(raw: String?): String =
-        if (normalizeChannel(raw) == CHANNEL_PREVIEW) MANIFEST_PATH_PREVIEW else MANIFEST_PATH
+    /**
+     * 当前**这个 APK** 是否 09 普通版。
+     *
+     * 编译期标记优先；普通安装（非 system uid）也必须是普通通道 ——
+     * 避免把 system 包推进普通安装。
+     */
+    fun isOsn09Edition(context: Context): Boolean =
+        BuildConfig.OSN09_EDITION || !SystemOps.isSystemUid(context)
+
+    /**
+     * 通道对应的清单路径（R2 对象 key）。
+     *
+     * @param osn09Edition 是否普通版；默认取编译期标记（单测/既有调用不受影响）
+     */
+    fun manifestPath(raw: String?, osn09Edition: Boolean = BuildConfig.OSN09_EDITION): String = when {
+        osn09Edition && normalizeChannel(raw) == CHANNEL_PREVIEW -> MANIFEST_PATH_OSN09_PREVIEW
+        osn09Edition -> MANIFEST_PATH_OSN09
+        normalizeChannel(raw) == CHANNEL_PREVIEW -> MANIFEST_PATH_PREVIEW
+        else -> MANIFEST_PATH
+    }
 
     /** 通道对应的清单完整地址。 */
-    fun manifestUrl(raw: String?): String = "https://$R2_HOST/${manifestPath(raw)}"
+    fun manifestUrl(raw: String?, osn09Edition: Boolean = BuildConfig.OSN09_EDITION): String =
+        "https://$R2_HOST/${manifestPath(raw, osn09Edition)}"
 
     /** 域名根（清单里写相对地址时按它拼开）。 */
     const val R2_ROOT_URL = "https://$R2_HOST/"
@@ -208,7 +248,7 @@ object AppUpdate {
         channel: String = CHANNEL_STABLE,
         timeoutMs: Int = 10_000,
     ): R2Release? {
-        val url = manifestUrl(channel)
+        val url = manifestUrl(channel, isOsn09Edition(context))
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.connectTimeout = timeoutMs
         conn.readTimeout = timeoutMs
@@ -242,7 +282,7 @@ object AppUpdate {
         allowBranchSwitch: Boolean = false,
     ): CheckResult {
         val ch = normalizeChannel(channel)
-        val url = manifestUrl(ch)
+        val url = manifestUrl(ch, isOsn09Edition(context))
         val label = channelLabel(ch)
         val current = currentVersionName(context)
         val currentCode = currentVersionCode(context)

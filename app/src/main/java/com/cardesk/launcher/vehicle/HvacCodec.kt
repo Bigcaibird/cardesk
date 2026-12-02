@@ -24,8 +24,13 @@ object HvacCodec {
      * `Math.round(f3 * 2.0f) / 2.0f`。
      * 少了这步，车机回报 23.3℃ 会原样显示，而显示 23.5℃。
      */
-    fun clampTemp(celsius: Float): Float {
-        val c = celsius.coerceIn(HvacIds.TEMP_MIN, HvacIds.TEMP_MAX)
+    fun clampTemp(
+        celsius: Float,
+        min: Float = HvacIds.TEMP_MIN,
+        max: Float = HvacIds.TEMP_MAX,
+    ): Float {
+        val lo = min.coerceAtMost(max)
+        val c = celsius.coerceIn(lo, max)
         return (c * 2f).roundToInt() / 2f
     }
 
@@ -39,12 +44,15 @@ object HvacCodec {
      *  - 裸 `1..7`
      * 以及 `FAN_SPEED_AUTO` → 7、`0` / `FAN_SPEED` → 0。
      */
-    fun fanLevel(raw: Int): Int = when {
-        raw == HvacIds.FAN_SPEED_AUTO -> HvacIds.FAN_MAX
-        raw == 0 || raw == HvacIds.FAN_SPEED -> 0
-        raw in 1..7 -> raw
-        raw in (HvacIds.FAN_SPEED + 1)..(HvacIds.FAN_SPEED + 7) -> raw - HvacIds.FAN_SPEED
-        else -> 0
+    fun fanLevel(raw: Int, maxLevel: Int = HvacIds.FAN_MAX): Int {
+        val max = maxLevel.coerceAtLeast(HvacIds.FAN_MIN_STEP)
+        return when {
+            raw == HvacIds.FAN_SPEED_AUTO -> max
+            raw == 0 || raw == HvacIds.FAN_SPEED -> 0
+            raw in 1..max -> raw
+            raw in (HvacIds.FAN_SPEED + 1)..(HvacIds.FAN_SPEED + max) -> raw - HvacIds.FAN_SPEED
+            else -> 0
+        }
     }
 
     /**
@@ -53,8 +61,8 @@ object HvacCodec {
      * **关风量时写 0**，不是 `FAN_SPEED + 0`——在关机的分支里
      * 写的是 `setFuncVal(268566784, 1, 0)`。
      */
-    fun fanRaw(level: Int): Int =
-        if (level <= 0) 0 else HvacIds.FAN_SPEED + level.coerceIn(HvacIds.FAN_MIN_STEP, HvacIds.FAN_MAX)
+    fun fanRaw(level: Int, maxLevel: Int = HvacIds.FAN_MAX): Int =
+        if (level <= 0) 0 else HvacIds.FAN_SPEED + level.coerceIn(HvacIds.FAN_MIN_STEP, maxLevel.coerceAtLeast(HvacIds.FAN_MIN_STEP))
 
     // ---- 循环 ----
 
@@ -76,9 +84,9 @@ object HvacCodec {
      * **只有内/外两态**
      * 永远不会写 （0x10030103）。
      */
-    fun circulationRaw(index: Int): Int = when (index) {
+    fun circulationRaw(index: Int, outsideRaw: Int = HvacIds.CIRC_OUTSIDE): Int = when (index) {
         0 -> HvacIds.CIRC_INNER
-        else -> HvacIds.CIRC_OUTSIDE
+        else -> outsideRaw
     }
 
     // ---- 吹风模式 ----

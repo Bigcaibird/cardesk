@@ -42,9 +42,20 @@ object SystemOps {
         pm.checkSignatures(context.packageName, "android") == PackageManager.SIGNATURE_MATCH
     }.getOrDefault(false)
 
-    fun isSystemUid(context: Context): Boolean = runCatching {
-        context.packageManager.getApplicationInfo(context.packageName, 0).uid == 1000
-    }.getOrDefault(false)
+    /**
+     * 单测接缝：Robolectric 里的应用 uid 不是 1000，但 UI 能力裁剪需要
+     * 确定性的「system 身份」。置 true/false 后 [isSystemUid] 直接返回它。
+     * 生产代码永远不会设置（默认 null）。
+     */
+    @Volatile
+    internal var testSystemUidOverride: Boolean? = null
+
+    fun isSystemUid(context: Context): Boolean {
+        testSystemUidOverride?.let { return it }
+        return runCatching {
+            context.packageManager.getApplicationInfo(context.packageName, 0).uid == 1000
+        }.getOrDefault(false)
+    }
 
     fun hasPermission(context: Context, permission: String?): Boolean {
         if (permission == null) return true

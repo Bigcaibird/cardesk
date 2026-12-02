@@ -68,6 +68,15 @@ private val RING_PASSENGER = 0xFFF5A623.toInt()
  */
 class ClimatePage(context: Context, private val pal: Palette) : FrameLayout(context) {
 
+    /** 是否领克 09（OSN09）：温度下限 15.5℃、风量 1..9 档。 */
+    private val osn09Device: Boolean
+        get() = com.cardesk.launcher.vehicle.VehicleController.platformProfile?.platform ==
+            com.cardesk.launcher.core.CarPlatform.OSN09
+
+    /** 当前平台的风量上限。 */
+    private val fanMaxLevel: Int
+        get() = if (osn09Device) HvacIds.FAN_MAX_OSN09 else HvacIds.FAN_MAX
+
     var onClose: (() -> Unit)? = null
 
     private lateinit var dialDriver: ClimateDial
@@ -278,13 +287,14 @@ class ClimatePage(context: Context, private val pal: Palette) : FrameLayout(cont
         // 范围提示：「1－7 档」14px 弱字，右端贴到 1330（= 风量条右端 1129 之外再多一截，
         // 与画板里它和 MAX 一起构成右侧的「量程说明」有关）。
         label(
-            card, "1－7 档", 14f, Skin.TEXT_DIM,
+            card, if (osn09Device) "1－9 档" else "1－7 档", 14f, Skin.TEXT_DIM,
             1180, 175, 150, 38,
             Gravity.CENTER_VERTICAL or Gravity.END,
         )
 
         fanBars = ClimateFanBars(context).apply {
             palette = this@ClimatePage.pal
+            barCount = fanMaxLevel
             onLevel = { level ->
                 VehicleController.stepFan(level - VehicleController.state.fanLevel)
                 refresh()
@@ -400,6 +410,12 @@ class ClimatePage(context: Context, private val pal: Palette) : FrameLayout(cont
         val dim = s.tempSynced
         dialDriver.palette = pal
         dialPassenger.palette = pal
+        val minTemp = if (osn09Device) HvacIds.TEMP_MIN_OSN09 else ClimateDial.TEMP_MIN
+        val maxTemp = if (osn09Device) HvacIds.TEMP_MAX else ClimateDial.TEMP_MAX
+        dialDriver.minTemp = minTemp
+        dialPassenger.minTemp = minTemp
+        dialDriver.maxTemp = maxTemp
+        dialPassenger.maxTemp = maxTemp
         dialDriver.temperature = s.tempDriver
         dialPassenger.temperature = s.tempPassenger
         dialDriver.dimmed = dim
@@ -436,7 +452,7 @@ class ClimatePage(context: Context, private val pal: Palette) : FrameLayout(cont
         for (mask in 1..7) {
             chips["mode$mask"]?.let { applyChip(it, MODE_LABELS[mask] ?: "", blowing == mask) }
         }
-        chips["maxFan"]?.let { applyChip(it, "MAX", s.fanLevel >= HvacIds.FAN_MAX) }
+        chips["maxFan"]?.let { applyChip(it, "MAX", s.fanLevel >= fanMaxLevel) }
 
         cabin.palette = pal
         cabin.setFlow(blowing and 1 != 0, blowing and 2 != 0, blowing and 4 != 0)
@@ -663,10 +679,16 @@ private class ClimateDial(context: Context) : View(context) {
     /** 拖动结束时的**绝对**温度。 */
     var onTemp: ((Float) -> Unit)? = null
 
+    /** 温度下限（默认 16℃，领克 09 由 [ClimatePage] 设成 15.5℃）。 */
+    var minTemp: Float = TEMP_MIN
+
+    /** 温度上限（默认 32℃，领克 09 设成 31℃）。 */
+    var maxTemp: Float = TEMP_MAX
+
     /** 目标温度（外部写入）。 */
     var temperature: Float = 23.5f
         set(value) {
-            val v = value.coerceIn(TEMP_MIN, TEMP_MAX)
+            val v = value.coerceIn(minTemp, maxTemp)
             if (field == v) return
             field = v
             animateTo(v)
@@ -748,7 +770,7 @@ private class ClimateDial(context: Context) : View(context) {
         // 进度弧：12 点起顺时针。满量程 32℃ 对应满圈 —— 画板里 24.5/23.5 的弧口都在
         // 9 点过一点的 266° 左右，用 temp/32 算出来是 276°/264°，和画板几乎重合，
         // 同时它还是个**能读懂**的量（不是画板那种为好看而定死的装饰弧）。
-        val frac = (shown / TEMP_MAX).coerceIn(0f, 1f)
+        val frac = ((shown - minTemp) / (maxTemp - minTemp)).coerceIn(0f, 1f)
         if (frac > 0.002f) {
             ringPaint.color = ringColor
             arcRect.set(cx - RING_R, cy - RING_R, cx + RING_R, cy + RING_R)
@@ -822,7 +844,7 @@ private class ClimateDial(context: Context) : View(context) {
                     atan2((event.x - cx).toDouble(), (-(event.y - cy)).toDouble()),
                 ).toFloat()
                 val clamped = angle.coerceIn(-135f, 135f)
-                val t = TEMP_MIN + (clamped + 135f) / 270f * (TEMP_MAX - TEMP_MIN)
+                val t = minTemp + (clamped + 135f) / 270f * (maxTemp - minTemp)
                 val snapped = (t * 2f).roundToInt() / 2f
                 if (snapped != dragTemp) {
                     dragTemp = snapped
@@ -907,10 +929,20 @@ private class ClimateFanBars(context: Context) : View(context) {
             invalidate()
         }
 
+    /** 柱子数量（820A/E03 = 7，领克 09 = 9）。 */
+    var barCount: Int = BAR_COUNT
+        set(value) {
+            val v = value.coerceAtLeast(1)
+            if (field == v) return
+            field = v
+            level = level.coerceAtMost(v)
+            invalidate()
+        }
+
     /** 当前档位（0 = 关机）。 */
     var level: Int = 0
         set(value) {
-            val v = value.coerceIn(0, BAR_COUNT)
+            val v = value.coerceIn(0, barCount)
             if (field == v) return
             field = v
             animateTo(v)
@@ -952,14 +984,16 @@ private class ClimateFanBars(context: Context) : View(context) {
     }
 
     override fun onDraw(canvas: Canvas) {
-        for (i in 0 until BAR_COUNT) {
+        val n = barCount
+        val barW = if (n > 0) width.toFloat() / n else width.toFloat()
+        for (i in 0 until n) {
             // 每格按「浮点档位」给出 0..1 的填充度：换档时颜色是滚过去的，不是硬切。
             val t = (shown - i).coerceIn(0f, 1f)
             val h = BAR_H0 + i * BAR_DH
-            val left = i * BAR_W
+            val left = i * barW
             barPaint.color = MotionSpec.lerpColor(palette.accentSoft, palette.accent, t)
             canvas.drawRoundRect(
-                left, BAR_BOTTOM - h, left + BAR_W, BAR_BOTTOM,
+                left, BAR_BOTTOM - h, left + barW - BAR_GAP, BAR_BOTTOM,
                 BAR_RADIUS, BAR_RADIUS, barPaint,
             )
 
@@ -967,7 +1001,7 @@ private class ClimateFanBars(context: Context) : View(context) {
             numPaint.color = if (i < level) palette.text else palette.textFaint
             canvas.drawText(
                 (i + 1).toString(),
-                left + BAR_W / 2f,
+                left + (barW - BAR_GAP) / 2f,
                 BAR_BOTTOM + NUM_GAP + NUM_TEXT * 0.35f,
                 numPaint,
             )
@@ -977,13 +1011,17 @@ private class ClimateFanBars(context: Context) : View(context) {
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked != MotionEvent.ACTION_DOWN) return true
         if (event.y > BAR_BOTTOM + NUM_GAP + NUM_TEXT) return true
-        val i = (event.x / BAR_W).toInt().coerceIn(0, BAR_COUNT - 1)
+        val barW = if (barCount > 0) width.toFloat() / barCount else width.toFloat()
+        val i = (event.x / barW).toInt().coerceIn(0, barCount - 1)
         onLevel?.invoke(i + 1)
         return true
     }
 
     companion object {
         const val BAR_COUNT = 7
+
+        /** 柱子之间留的视觉间隙（动态宽度时用）。 */
+        const val BAR_GAP = 3f
 
         /** 段宽（画板 62，段与段之间没有间隙）。 */
         const val BAR_W = 62f

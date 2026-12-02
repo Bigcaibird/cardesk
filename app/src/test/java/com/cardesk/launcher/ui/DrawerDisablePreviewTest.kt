@@ -1,5 +1,7 @@
 package com.cardesk.launcher.ui
 
+import com.cardesk.launcher.core.SystemOps
+
 import android.content.ComponentName
 import android.content.Intent
 import android.content.IntentFilter
@@ -14,6 +16,8 @@ import com.cardesk.launcher.MainActivity
 import com.cardesk.launcher.core.Palettes
 import com.cardesk.launcher.core.Prefs
 import org.junit.Assert.assertNotNull
+import org.junit.Before
+import org.junit.After
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -35,6 +39,21 @@ import java.io.FileOutputStream
 @Config(sdk = [34], qualifiers = "w1920dp-h1080dp-land")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class DrawerDisablePreviewTest {
+
+    /**
+     * 这些用例验证的是 **system 版**（820A / E03）的设置页/抽屉/最近任务行为；
+     * Robolectric 的应用 uid 不是 1000，这里显式把身份探针置成 system，
+     * 以免「普通版能力裁剪」把被断言的入口隐藏掉。
+     */
+    @Before
+    fun useSystemIdentityForUi() {
+        SystemOps.testSystemUidOverride = true
+    }
+
+    @After
+    fun resetSystemIdentityForUi() {
+        SystemOps.testSystemUidOverride = null
+    }
 
     private val dir = File("../preview").apply { mkdirs() }
 

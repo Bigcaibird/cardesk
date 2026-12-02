@@ -104,13 +104,12 @@ class AdaptapiAmbientLightApi(
     private val lastZoneState = BooleanArray(AmbientLightApi.ZONE_COUNT) { false }
 
     /**
-     * 上一次写颜色**是不是失败了**（第七十九轮 P0）。
+     * 颜色写入失败熔断器（连续失败退避 + 上限熔断）。
      *
-     * 失败后要多等一会儿再试（[FAIL_BACKOFF_MS]）——
-     * 车机不认这个功能号时，10Hz 全量写会把主线程和车控 IO 一起拖死。
+     * 车机不认氛围灯功能号时，20Hz 的写入会**永远失败**；只靠固定 1 秒退避
+     * 仍会无限重试刷日志。连续失败达到上限后熔断，等用户重新开灯 / 冷却期再探测。
      */
-    @Volatile
-    private var lastWriteFailed = false
+    private val failureBreaker = WriteFailureBreaker()
 
     /**
      * 体验模式（`CUSTOM`）这一轮有没有写过。
@@ -226,8 +225,8 @@ class AdaptapiAmbientLightApi(
         // 同步 binder + 每秒 10 次日志落盘，全在主线程上，
         // 主线程被拖死 → 窗口只剩背景色（黑）→ 看门狗杀进程。
         //
-        // 现在无论成败都推进；失败了再多等一会儿（FAIL_BACKOFF_MS）。
-        if (lastWriteFailed && now - lastWriteAt < FAIL_BACKOFF_MS) return false
+        // 现在无论成败都推进；失败按指数退避，连续失败到上限直接熔断。
+        if (!failureBreaker.canAttempt(now)) return false
         // —— ΔE00 限速：把这一帧拉到「与上一个**已写**颜色」相差 ≤ maxDeltaE ——
         //
         // ## 为什么比较的是「上一个已写颜色」而不是「上一个渲染帧」
@@ -244,7 +243,7 @@ class AdaptapiAmbientLightApi(
         val gw = gateway("写颜色") ?: return false
         val func = AdaptapiConstants.resolve(AdaptapiConstants.FUNC_AMBIENT_COLOR_SET) ?: run {
             Logx.d(LogTags.AMBIENT, "氛围灯颜色功能号按名解析不到", "name" to AdaptapiConstants.FUNC_AMBIENT_COLOR_SET)
-            lastWriteFailed = true
+            failureBreaker.recordFailure(now)
             return false
         }
         // 体验模式 = CUSTOM —— **必须在写自定义色之前**
@@ -254,12 +253,19 @@ class AdaptapiAmbientLightApi(
             target.b.coerceIn(0, 255)
         val ok = gw.setHvac(func, ZONE, rgb)
         if (ok) {
-            lastWriteFailed = false
+            failureBreaker.recordSuccess()
             lastColor = target
             Logx.d(LogTags.AMBIENT, "氛围灯颜色已下发", "hex" to target.toHex(), "rgb" to rgb)
         } else {
-            lastWriteFailed = true
-            Logx.d(LogTags.AMBIENT, "氛围灯颜色下发失败", "hex" to target.toHex(), "rgb" to rgb)
+            failureBreaker.recordFailure(now)
+            Logx.d(
+                LogTags.AMBIENT,
+                "氛围灯颜色下发失败",
+                "hex" to target.toHex(),
+                "rgb" to rgb,
+                "consecutiveFailures" to failureBreaker.consecutiveFailures,
+                "tripped" to failureBreaker.isTripped,
+            )
         }
         return ok
     }
@@ -394,8 +400,10 @@ class AdaptapiAmbientLightApi(
         }
         if (ok) {
             lastEnabled = enabled
-            // 开关变了，之前写进去的颜色不再作数
+            // 开关变了，之前写进去的颜色不再作数；同时给颜色写入一次「重新开始」的机会
+            // （用户显式开灯是恢复链路最合适的时机，不必等 10 分钟熔断冷却）。
             lastColor = null
+            failureBreaker.reset()
             Logx.i(LogTags.AMBIENT, "氛围灯开关已下发", "enabled" to enabled)
         } else {
             Logx.w(LogTags.AMBIENT, "氛围灯开关下发失败", "enabled" to enabled)

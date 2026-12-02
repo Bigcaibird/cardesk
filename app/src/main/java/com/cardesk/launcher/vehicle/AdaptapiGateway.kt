@@ -1,6 +1,7 @@
 package com.cardesk.launcher.vehicle
 
 import android.content.Context
+import com.cardesk.launcher.core.Platforms
 import com.cardesk.launcher.core.log.LogTags
 import com.cardesk.launcher.core.log.Logx
 import java.lang.reflect.Method
@@ -238,6 +239,61 @@ class AdaptapiGateway(private val context: Context) : VehicleGateway {
 
     /** 车机服务是否真的连上（`IConnectWatcher.onConnected`）。区别于「本地句柄已创建」。 */
     override fun isServiceConnected(): Boolean = carServiceConnected
+
+    /**
+     * 领克 09 前排风量 zone（**仅 OSN09 使用**）。
+     *
+     * 09 `Hvac.java:157` 把 `HVAC_FUNC_FAN_SPEED` 只注册在 `zone=8`（前排总区）
+     * 与 `zone=128`（二排）。这里优先通过
+     * `ICarFunction.getSupportedFunctionZones(HVAC_FUNC_FAN_SPEED)` 动态探测：
+     * - 优先明确的 `zone=8`；
+     * - 否则取第一个正数 zone；
+     * - 方法不存在 / 返回空 → 兜底 `zone=8`。
+     *
+     * 结果按通道实例缓存（固件能力在一次运行里不会变）。
+     * **820A / E03 永远走 `ZONE_GLOBAL`**，不会调用探测。
+     */
+    @Volatile
+    private var cachedFanZone: Int? = null
+
+    fun fanZone(): Int {
+        if (!Platforms.isOsn09Device()) return HvacIds.ZONE_GLOBAL
+        cachedFanZone?.let { return it }
+        val zones = supportedFunctionZones(HvacIds.FAN_SPEED)
+        // 句柄还没就绪（方法不存在 / 调用失败）→ 先兜底 8，但**不缓存**：
+        // 等车控通道真正连上后下一次写入会重新探测。
+        if (zones == null) return HvacIds.ZONE_FAN_OSN09
+        val zone = zones.firstOrNull { it == HvacIds.ZONE_FAN_OSN09 }
+            ?: zones.firstOrNull { it > 0 }
+            ?: HvacIds.ZONE_FAN_OSN09
+        cachedFanZone = zone
+        Logx.i(
+            LogTags.VEHICLE,
+            "探测 09 空调风量 zone",
+            "func" to VehicleLog.hex(HvacIds.FAN_SPEED),
+            "zones" to (zones?.joinToString(",") ?: "<无>"),
+            "use" to zone,
+        )
+        return zone
+    }
+
+    /**
+     * `ICarFunction.getSupportedFunctionZones(func)`：车机固件当前支持的区域列表。
+     *
+     * 09 jar 的 `AbsCarFunction.getSupportedFunctionZones` 有完整实现
+     * （08 及以前为空数组），所以 09 上可以按运行时能力探测，不必盲猜 zone。
+     * 方法不存在 / 调用失败返回 null。
+     */
+    fun supportedFunctionZones(func: Int): IntArray? {
+        val f = ensureFunction() ?: return null
+        val m = findMethod(f, "getSupportedFunctionZones", INT) ?: return null
+        val raw = runCatching { m.invoke(f, func) }.getOrNull() ?: return null
+        return when (raw) {
+            is IntArray -> raw
+            is Array<*> -> raw.mapNotNull { (it as? Number)?.toInt() }.toIntArray()
+            else -> null
+        }
+    }
 
     /**
      * 写一个功能属性。
@@ -516,8 +572,11 @@ class AdaptapiGateway(private val context: Context) : VehicleGateway {
         val out = HashMap<Int, Int>()
 
         // 开关类：zone 1 → zone 0
+        // 09 的风量只注册在 zone=8（前排总区），沿用 zone=1 会读不到；
+        // 820A / E03 的 fanZone() 恒为 ZONE_DRIVER，行为不变。
+        val fanZone = if (Platforms.isOsn09Device()) fanZone() else HvacIds.ZONE_DRIVER
         for (func in intArrayOf(HvacIds.POWER, HvacIds.AC, HvacIds.AUTO, HvacIds.FAN_SPEED, HvacIds.TEMP_DUAL, HvacIds.BLOWING)) {
-            readFunc(f, func, HvacIds.ZONE_DRIVER)?.let { out[func] = it }
+            readFunc(f, func, if (func == HvacIds.FAN_SPEED) fanZone else HvacIds.ZONE_DRIVER)?.let { out[func] = it }
         }
 
         // 循环：先一参
@@ -687,24 +746,26 @@ class AdaptapiGateway(private val context: Context) : VehicleGateway {
 
     /** 按区域读单个属性。 */
     override fun readValue(func: Int, zone: Int): Int? {
+        // 09 风量固定走前排总区（zone=8）；其余平台/功能号保持调用方传入的 zone。
+        val effectiveZone = if (func == HvacIds.FAN_SPEED && Platforms.isOsn09Device()) fanZone() else zone
         val f = ensureFunction() ?: run {
             Logx.d(
                 LogTags.VEHICLE,
                 "读取属性失败（拿不到句柄）",
                 "func" to VehicleLog.hex(func),
-                "zone" to zone,
+                "zone" to effectiveZone,
                 "reason" to "ICarFunction 句柄不可用",
             )
             return null
         }
         val value = if (func == HvacIds.TEMP) {
-            readCustomizeTemp(f, zone)?.let { HvacCodec.tempRaw(it) }
+            readCustomizeTemp(f, effectiveZone)?.let { HvacCodec.tempRaw(it) }
         } else if (func == HvacIds.CIRCULATION) {
             readCirculation(f)
         } else if (func == HvacIds.DEFROST_FRONT || func == HvacIds.DEFROST_FRONT_MAX || func == HvacIds.DEFROST_REAR) {
             readDefrost(f, func)
         } else {
-            readFunc(f, func, zone)
+            readFunc(f, func, effectiveZone)
         }
         // 排障场景：写之前会先读一次真值，读不到就会「按过期的本地镜像取反」，
         // 所以这里把每次读的 func/zone/结果都记下来。
@@ -714,7 +775,7 @@ class AdaptapiGateway(private val context: Context) : VehicleGateway {
                 "读取属性失败",
                 "func" to VehicleLog.hex(func),
                 "name" to VehicleLog.funcName(func),
-                "zone" to zone,
+                "zone" to effectiveZone,
                 "reason" to "固件返回不可读或方法不存在",
             )
         } else {
@@ -723,7 +784,7 @@ class AdaptapiGateway(private val context: Context) : VehicleGateway {
                 "读取属性",
                 "func" to VehicleLog.hex(func),
                 "name" to VehicleLog.funcName(func),
-                "zone" to zone,
+                "zone" to effectiveZone,
                 "value" to value,
             )
         }

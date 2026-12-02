@@ -1,5 +1,6 @@
 package com.cardesk.launcher.vehicle
 
+import com.cardesk.launcher.core.Platforms
 import com.cardesk.launcher.core.log.LogTags
 import com.cardesk.launcher.core.log.Logx
 
@@ -271,9 +272,18 @@ object AdaptapiBody {
      * 引擎盖 / 后备箱走的是**另一个功能号** `BCM_FUNC_DOOR`，
      * 固件只为它实现了 `DOOR_REAR`（后备箱）一个区域。
      *
+     * ## 领克 09（OSN09）：四个侧门改走 `BCM_FUNC_DOOR`
+     *
+     * 09 `Bcm.java:79-129` 在 `BCM_FUNC_DOOR (0x21020100)` 下完整实现了
+     * 主驾(`1`)/副驾(`4`)/左后(`16`)/右后(`64`)/机盖(`268435456`)/尾门(`536870912`)，
+     * 而 `BCM_FUNC_DOOR_POS` 在 09 上**没有实现**（读恒 255）。
+     * 所以 OSN09 单独走一条读取路径；820A / E03 的旧路径**一个字节都不改**。
+     *
+     * @param osn09 是否按领克 09 口径读取（默认按设备代号自动判断；单测可显式传）
      * @return 完全读不到时 `eachClosed` 与 `allClosed` 都是 null
      */
-    fun readDoors(gw: VehicleGateway): DoorState {
+    fun readDoors(gw: VehicleGateway, osn09: Boolean = Platforms.isOsn09Device()): DoorState {
+        if (osn09) return readDoorsOsn09(gw)
         val func = doorFunc()
         // —— 逐门位（每一扇独立：读不到的那一扇留 null，不作废整组）——
         // 剪枝在 [doorZoneProbes] 里做：固件支持探针说「不支持」的区域不会被读。
@@ -354,6 +364,69 @@ object AdaptapiBody {
             return DoorState(null, null, hood = hood, trunk = trunk)
         }
         return DoorState(perZone, allZoneClosed, hood = hood, trunk = trunk)
+    }
+
+    /**
+     * 领克 09 的四门读取路径：`BCM_FUNC_DOOR` + zone `1/4/16/64`。
+     *
+     * 09 的 `Bcm.buildFunctions()` 对这四个 zone 都 `fixStatus(FunctionStatus.active)`，
+     * 且 `isFunctionSupported(BCM_FUNC_DOOR, zone)` 会返回真实支持状态；
+     * 这里仍做「值解释不出来就跳过」的防御，单扇读不到不影响其余三扇。
+     */
+    private fun readDoorsOsn09(gw: VehicleGateway): DoorState {
+        val latchFunc = doorOpenFunc()
+        val perZone = MutableList<Boolean?>(DOOR_ZONES.size) { null }
+        var anyZone = false
+        var allZoneClosed = true
+        for (i in DOOR_ZONES.indices) {
+            val zone = DOOR_ZONES[i]
+            if (supported(gw, latchFunc, zone) == false) continue
+            val closed = readDoorZoneRaw(gw, latchFunc, zone, DOOR_NAMES[i]) ?: continue
+            perZone[i] = closed
+            anyZone = true
+            if (!closed) allZoneClosed = false
+        }
+        val hood = readAuxZone(gw, latchFunc, AdaptapiConstants.hoodZone(), "引擎盖")
+        val trunk = readAuxZone(gw, latchFunc, AdaptapiConstants.trunkZone(), "后备箱")
+        if (!anyZone) {
+            val viaProp = CarBodySignals.readDoorsViaProperty()
+            if (viaProp != null) {
+                Logx.i(LogTags.SIGNAL, "09 车门状态走 DOOR_POS 属性", "closed" to viaProp.joinToString(","))
+                return DoorState(viaProp, BodyState.aggregateAllClosed(viaProp), hood = hood, trunk = trunk)
+            }
+            val now = System.currentTimeMillis()
+            if (now - lastDoorFailLogAt >= DOOR_LOG_THROTTLE_MS) {
+                lastDoorFailLogAt = now
+                Logx.w(
+                    LogTags.SIGNAL,
+                    "09 车门状态读不到（BCM_FUNC_DOOR 未返回有效值）",
+                    "func" to latchFunc,
+                    "zones" to DOOR_ZONES.joinToString(","),
+                )
+            }
+            return DoorState(null, null, hood = hood, trunk = trunk)
+        }
+        return DoorState(perZone, allZoneClosed, hood = hood, trunk = trunk)
+    }
+
+    /**
+     * 读一个门位（指定功能号 + zone），不带支持探针与候选链。
+     *
+     * 09 的 zone 是确定的 `1/4/16/64`（`Bcm.java:79-129` 源码级确认），
+     * 所以不需要 820A 那套「按名解析 + 逐候选重试」的复杂逻辑。
+     */
+    private fun readDoorZoneRaw(gw: VehicleGateway, func: Int, zone: Int, label: String): Boolean? {
+        val raw = gw.readRawFunctionValue(func, zone) ?: return null
+        if (CarSignalMath.isUnsupportedRaw(raw)) {
+            Logx.d(LogTags.SIGNAL, "09 车门区域不支持", "label" to label, "zone" to zone, "raw" to raw)
+            return null
+        }
+        val closed = CarSignalMath.interpretClosed(raw) ?: run {
+            Logx.d(LogTags.SIGNAL, "09 车门状态探针值无法解释", "label" to label, "zone" to zone, "raw" to raw)
+            null
+        } ?: return null
+        logDoorProbe(label, zone, raw, closed)
+        return closed
     }
 
     /** 「车门读不到」日志的节流间隔（毫秒）。 */

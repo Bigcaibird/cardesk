@@ -178,7 +178,11 @@ object VehicleController {
                         "impl" to gw.displayName,
                         "serviceConnected" to runCatching { gw.isServiceConnected() }.getOrDefault(false),
                     )
-                    appCtx?.let { ctx -> runCatching { EcarxSignals.connect(ctx) } }
+                    // 09（OSN09）**绝不**连 EcarxSignals：那条通道硬编码了 E03 的整数信号 id
+                    // （29207/29386/29524/29693），在 09 上会撞到无关信号。
+                    if (platformProfile?.platform != com.cardesk.launcher.core.CarPlatform.OSN09) {
+                        appCtx?.let { ctx -> runCatching { EcarxSignals.connect(ctx) } }
+                    }
                     notifyChanged()
                     main.postDelayed({ resync() }, 1500L)
                 } else {
@@ -593,8 +597,19 @@ object VehicleController {
      * 失败时立刻回读一次，把乐观更新回滚——否则 UI 会一直显示一个车机并不认可的状态。
      */
     private fun reportWriteResult(op: String) {
-        val ok = logic.lastWriteOk
+        val ok = logic.lastPrimaryWriteOk
         lastWriteOk = ok
+        // 主操作成功、但有级联写失败（典型：开机写风量失败）时，**不回滚**主操作。
+        // 电源已经真的打开，回滚会把 UI 拉回「关机」；这里只记日志。
+        if (ok && !logic.lastWriteOk) {
+            Logx.w(
+                LogTags.HVAC,
+                "级联写入失败（主操作成功，不回滚）",
+                "op" to op,
+                "channel" to runCatching { gateway.id }.getOrDefault("?"),
+                "cascadeError" to gateway.lastError(),
+            )
+        }
         lastWriteAt = SystemClock.elapsedRealtime()
         if (ok) {
             lastWriteError = null
@@ -1019,6 +1034,18 @@ object VehicleController {
             Logx.i(LogTags.CAM360, "360 状态通知", "on" to on, "channel" to gw.id)
             main.post { is360On = on; on360State?.invoke(on) }
         }
+        // 空调协议按平台选方言：
+        // - OSN09：风量 zone=8（优先动态探测）、1..9 档、温度下限 15.5℃、
+        //   外循环写 0、放开副驾通风；
+        // - 其余平台：HvacProfile.DEFAULT，与改动前逐项一致。
+        val osn09 = platformProfile?.platform == com.cardesk.launcher.core.CarPlatform.OSN09
+        val hvacProfile = if (osn09) {
+            HvacProfile.osn09 {
+                (gw as? AdaptapiGateway)?.fanZone() ?: HvacIds.ZONE_FAN_OSN09
+            }
+        } else {
+            HvacProfile.DEFAULT
+        }
         logic = HvacLogic(
             clock = { SystemClock.elapsedRealtime() },
             write = { func, zone, value -> gw.setHvac(func, zone, value) },
@@ -1026,12 +1053,15 @@ object VehicleController {
             writeDefrost = { func, on -> gw.setDefrost(func, on) },
             // 写前从车端同步真值（每个 toggle 前的 sync*FromVehicle）
             readSync = { func, zone -> gw.readValue(func, zone) },
+            profile = hvacProfile,
         )
         val listener: (Int, Int, Int) -> Unit = { func, zone, value ->
             main.post {
                 // 车身状态变化：立刻刷新桌面（是事件驱动的 publishBodyState）
-                if (func == AdaptapiBody.BCM_DOOR_POS) {
-                    Logx.i(LogTags.SIGNAL, "车门位置回调", "zone" to zone, "value" to value)
+                // 820A/E03 的车门回调是 BCM_DOOR_POS；09 的四门+机盖+尾门
+                // 全部挂在 BCM_FUNC_DOOR 上，两个功能号都要触发车身刷新。
+                if (func == AdaptapiBody.BCM_DOOR_POS || func == AdaptapiBody.BCM_DOOR) {
+                    Logx.i(LogTags.SIGNAL, "车门回调", "func" to VehicleLog.hex(func), "zone" to zone, "value" to value)
                     onBodyStateChanged?.invoke()
                 }
                 if (logic.onRemote(func, zone, value)) notifyChanged()
