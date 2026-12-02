@@ -88,6 +88,19 @@ class AdaptapiBodyOsn09DoorTest {
     }
 
     @Test
+    fun `固件反射缺字段时机盖尾门用兜底 zone`() {
+        // 不设置 testOverride，模拟特定固件里 DOOR_HOOD / DOOR_REAR 字段缺失：
+        // 代码必须用源码级确定值兜底，而不是直接放弃机盖/尾门状态。
+        val values = mapOf(
+            (AdaptapiBody.BCM_DOOR to AdaptapiBody.HOOD_ZONE_FALLBACK) to 1,
+            (AdaptapiBody.BCM_DOOR to AdaptapiBody.TRUNK_ZONE_FALLBACK) to 0,
+        )
+        val state = AdaptapiBody.readDoors(FakeGateway(values), osn09 = true)
+        assertEquals(false, state.hood)
+        assertEquals(true, state.trunk)
+    }
+
+    @Test
     fun `09 一扇门读不到不影响其余三扇`() {
         val values = mapOf(
             (AdaptapiBody.BCM_DOOR to 1) to 0,

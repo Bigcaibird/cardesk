@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  领克 09 普通版（osn09）专属清单增量。
+
+  只声明普通 App 自更新必需、而 system 包**不需要**的权限：
+  - REQUEST_INSTALL_PACKAGES：Android 8+ 通过 ACTION_VIEW 拉起系统安装器
+    安装 APK 时必须声明；普通 App 没有它，系统会直接拒绝安装请求。
+
+  注意：
+  - 本目录只参与 osn09 构建，`assembleSystem` 不会合并这里；
+  - `app/src/system/AndroidManifest.xml` 保持零改动（system 包不需要该权限）。
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+</manifest>

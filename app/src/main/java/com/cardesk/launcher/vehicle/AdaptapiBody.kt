@@ -75,6 +75,16 @@ object AdaptapiBody {
     const val BCM_DOOR = 553779456
 
     /**
+     * 机盖区域兜底值（09 `Bcm.java:79-129` 的 `DOOR_HOOD`）。
+     *
+     * 按名反射取不到（特定固件字段缺失）时用它，避免机盖状态直接消失。
+     */
+    const val HOOD_ZONE_FALLBACK = 268435456
+
+    /** 尾门区域兜底值（09 `Bcm.java:79-129` 的 `DOOR_REAR`）。 */
+    const val TRUNK_ZONE_FALLBACK = 536870912
+
+    /**
      * 尾门写入值：**开**。
      *
      * 厂商 `CarFunctionValueUtil.getMappedCbSpeechTargetTrCtrlValue`：
@@ -386,8 +396,19 @@ object AdaptapiBody {
             anyZone = true
             if (!closed) allZoneClosed = false
         }
-        val hood = readAuxZone(gw, latchFunc, AdaptapiConstants.hoodZone(), "引擎盖")
-        val trunk = readAuxZone(gw, latchFunc, AdaptapiConstants.trunkZone(), "后备箱")
+        // 09 固件字段反射失败时用源码级确定值兜底（不影响 820A/E03 旧路径）。
+        val hood = readAuxZone(
+            gw,
+            latchFunc,
+            AdaptapiConstants.hoodZone() ?: HOOD_ZONE_FALLBACK,
+            "引擎盖",
+        )
+        val trunk = readAuxZone(
+            gw,
+            latchFunc,
+            AdaptapiConstants.trunkZone() ?: TRUNK_ZONE_FALLBACK,
+            "后备箱",
+        )
         if (!anyZone) {
             val viaProp = CarBodySignals.readDoorsViaProperty()
             if (viaProp != null) {

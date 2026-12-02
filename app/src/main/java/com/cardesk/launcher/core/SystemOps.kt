@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.KeyEvent
+import com.cardesk.launcher.BuildConfig
 import com.cardesk.launcher.core.log.LogTags
 import com.cardesk.launcher.core.log.Logx
 import java.io.File
@@ -62,11 +63,49 @@ object SystemOps {
         return context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
     }
 
-    fun isAvailable(context: Context, capability: Capability): Boolean {
-        val ok = when (capability) {
-            Capability.SYSTEM_UID -> isSystemUid(context)
-            else -> hasPermission(context, capability.permission) || isPlatformSigned(context)
+    /**
+     * 普通版（osn09）**不是**系统身份：即使平台签名让 `checkPermission`
+     * 意外返回 granted，也不能把它当成 `uid 1000` 的特权能力。
+     *
+     * 收口条件 = `isSystemUid()` && `!BuildConfig.OSN09_EDITION`。
+     * 820A / E03 的 system 包两项都满足，行为不变。
+     */
+    fun isPrivilegedSystemBuild(context: Context): Boolean =
+        isPrivilegedSystemBuildForTest(BuildConfig.OSN09_EDITION, isSystemUid(context))
+
+    /** 纯函数接缝（单测用）：osn09 构建永远不是特权身份。 */
+    internal fun isPrivilegedSystemBuildForTest(osn09Edition: Boolean, systemUid: Boolean): Boolean =
+        systemUid && !osn09Edition
+
+    /**
+     * 能力判定的**纯函数内核**（单测可注入 osn09 / uid / 权限 / 签名）。
+     *
+     * `osn09` 构建无论 `systemUid` 是否被测试设备意外置成 true，都必须判不可用。
+     */
+    internal fun isAvailableForTest(
+        capability: Capability,
+        osn09Edition: Boolean,
+        systemUid: Boolean,
+        permissionGranted: Boolean,
+        platformSigned: Boolean,
+    ): Boolean {
+        val privileged = isPrivilegedSystemBuildForTest(osn09Edition, systemUid)
+        return when (capability) {
+            Capability.SYSTEM_UID -> privileged
+            // SILENT_INSTALL / SECURE_SETTINGS / REBOOT / INJECT_EVENTS 都依赖
+            // 平台签名 + `uid 1000`；普通版一律判不可用（诊断页显示「不可用」）。
+            else -> privileged && (permissionGranted || platformSigned)
         }
+    }
+
+    fun isAvailable(context: Context, capability: Capability): Boolean {
+        val ok = isAvailableForTest(
+            capability = capability,
+            osn09Edition = BuildConfig.OSN09_EDITION,
+            systemUid = isSystemUid(context),
+            permissionGranted = hasPermission(context, capability.permission),
+            platformSigned = isPlatformSigned(context),
+        )
         // 排障场景：设置页显示「不可用」时，确认到底是缺权限还是签名不匹配
         Logx.d(
             LogTags.SYS,
@@ -95,6 +134,18 @@ object SystemOps {
      *   装不上会由安装回执（[InstallResultReceiver]）报出真实原因。
      */
     fun installApk(context: Context, apk: File, allowDowngrade: Boolean = false): Boolean {
+        // 09 普通版 / 非 system.uid：**硬性禁止**走 PackageInstaller。
+        // 平台签名可能让 `checkPermission(INSTALL_PACKAGES)` 意外返回 granted，
+        // 但普通应用没有 `sharedUserId`，静默安装既不安全也不可靠。
+        if (BuildConfig.OSN09_EDITION || !isSystemUid(context)) {
+            Logx.w(
+                LogTags.SYS,
+                "静默安装已跳过：当前不是 system.uid 特权构建",
+                "osn09" to BuildConfig.OSN09_EDITION,
+                "path" to apk.absolutePath,
+            )
+            return false
+        }
         if (!apk.exists()) {
             // 排障场景：在线更新点「应用」后没动静 —— 先看 APK 到底有没有下下来
             Logx.w(LogTags.SYS, "静默安装失败：APK 文件不存在", "path" to apk.absolutePath)
@@ -207,19 +258,23 @@ object SystemOps {
         return installApk(context, file)
     }
 
-    /** 回退：交给系统安装器（普通应用唯一可用的路径）。 */
-    fun openInstaller(context: Context, apk: File) {
-        runCatching {
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(
-                    com.cardesk.launcher.core.update.ApkFileProvider.uriFor(context, apk),
-                    "application/vnd.android.package-archive",
-                )
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            context.startActivity(intent)
+    /**
+     * 回退：交给系统安装器（普通应用唯一可用的路径）。
+     *
+     * @return true = 已成功拉起安装器；false = 拉起失败（调用方仍可写公共目录让用户手动装）
+     */
+    fun openInstaller(context: Context, apk: File): Boolean = runCatching {
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(
+                com.cardesk.launcher.core.update.ApkFileProvider.uriFor(context, apk),
+                "application/vnd.android.package-archive",
+            )
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-    }
+        context.startActivity(intent)
+    }.onFailure {
+        Logx.w(LogTags.SYS, "拉起系统安装器失败", it, "path" to apk.absolutePath)
+    }.isSuccess
 
     // ---------------------------------------------------------------- 系统设置
 

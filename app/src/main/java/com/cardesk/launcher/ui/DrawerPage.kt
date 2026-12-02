@@ -19,6 +19,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import com.cardesk.launcher.BuildConfig
 import com.cardesk.launcher.core.GlassDrawable
 import com.cardesk.launcher.core.Palette
 import com.cardesk.launcher.core.Shape
@@ -746,13 +747,10 @@ class DrawerPage(context: Context, private val pal: Palette) : FrameLayout(conte
         //
         // P0（09 普通版）：`CHANGE_COMPONENT_ENABLED_STATE` 是 signature|privileged，
         // 普通 App 拿不到 —— 不暴露可点的死入口，直接标注「普通版不支持」。
-        val canChangeComponents = runCatching {
-            SystemOps.isSystemUid(context) ||
-                SystemOps.hasPermission(
-                    context,
-                    "android.permission.CHANGE_COMPONENT_ENABLED_STATE",
-                )
-        }.getOrDefault(false)
+        // 与设置页统一收口：普通版（09）**永远**不展示可点的禁用/启用入口，
+        // 即使平台签名让 `checkPermission` 意外返回 granted；system 包行为不变。
+        val canChangeComponents = !BuildConfig.OSN09_EDITION &&
+            runCatching { SystemOps.isSystemUid(context) }.getOrDefault(false)
         when {
             pkg == context.packageName -> card.addView(
                 Ui.text(context, "桌面本身不能禁用", 18f, pal.textFaint),
