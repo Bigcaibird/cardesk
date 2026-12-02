@@ -27,6 +27,7 @@ import com.cardesk.launcher.core.PipRenderPlan
  * |---|---|---|
  * | [taskOffDisplay] | 承载应用的 Activity **不在我们的 VirtualDisplay 上** | **权威**（直接对应黑屏的成因） |
  * | [sawContent] + 连续黑帧 | 像素判黑（**只有证明采样能看到应用画面之后**才认） | 辅助 |
+ * | 连续空帧 | 整片**没有结构**（只剩容器底色；日间白屏 / 夜间黑屏） | 辅助（BUG-20261202-02 新增） |
  * | 连续盲帧超时 | 长时间「看不见承载面」（只在盲帧确实代表「没有画面」的配置下认） | 辅助（长黑轮新增） |
  *
  * ### 为什么像素判黑不能单独用（第130轮实测）
@@ -85,6 +86,29 @@ import com.cardesk.launcher.core.PipRenderPlan
  *
  * 每级之间有**递增冷却**（见 [cooldownFor]）：黑屏是用户可见的故障，
  * 第一次要快（8s），第二次可以慢些（20s），第三次直接放弃。
+ *
+ * ## BUG-20261202-02：日间白屏（**空帧**）此前根本发现不了
+ *
+ * 真车反馈：倒车 360 退出 / 偏航重新规划之后，导航画中画**日间白屏、夜间黑屏**，
+ * 点全屏再返回才恢复。按渲染链路推断（也是新判据的依据）：那块区域只剩
+ * **卡面底色**（`Skin.flat` 那层，日间 `0xBAFFFFFF` 白 / 夜间 `0xA8161B22` 黑），
+ * 采样完全可用、也不暗 —— 老的两条像素判据都够不着：
+ *
+ * - 判黑看的是「暗」，白帧根本不暗；
+ * - 盲帧看的是「透明洞」，白帧一点都不透明。
+ *
+ * 于是它被当成「有画面」→ 自愈永不触发 → 只能手动切全屏。
+ * 夜里同一块区域是黑的，理论上判黑能命中，但黑帧判据要求 [sawContent]
+ * （防误判闸），而承载应用停画之后采样里再也没有过真画面 ⇒ 同样触发不了。
+ *
+ * 所以补第三条判据：**连续空帧**（[com.cardesk.launcher.core.PipSampleGate] 里判成
+ * `Frame.BLANK`）——
+ * 「采样看得见、但整片没有结构」就是「只剩容器底色」，与颜色无关，
+ * 白屏黑屏一网打尽。它不要求 [sawContent]：这条判据的证据来自**我们自己的窗口缓冲**，
+ * 不是「应用画面黑不黑」，所以那道防误判闸对它没有意义。
+ *
+ * 阈值比黑帧宽一档（[BLANK_STREAK_LIMIT]，约 12 秒），并且照样走分级自愈 +
+ * 冷却 + 重建后放弃，绝不会把承载应用反复重启。
  */
 object PipBlackHeal {
 
@@ -145,6 +169,16 @@ object PipBlackHeal {
     const val BLIND_STREAK_LIMIT = PipFrameProbe.BLIND_STREAK_LIMIT
 
     /**
+     * 连续几帧「整片没有结构（只剩容器底色）」才按「没有画面」自愈（BUG-20261202-02）。
+     *
+     * 看门狗 3s 一轮 → 4 帧 ≈ **12 秒**。比黑帧多一档：
+     * 空帧在正常使用里唯一可能出现的场合是「承载应用自己画了一个纯色页」
+     * （启动页 / 全屏提示），那种页通常只停一两帧，12 秒足够避开。
+     * 而用户报的白屏是**一直白着**，12 秒后必然超过。
+     */
+    const val BLANK_STREAK_LIMIT = 4
+
+    /**
      * 「看不见承载面」能不能当成「没有画面」（= 黑屏证据）？
      *
      * ## 什么时候能认
@@ -171,6 +205,49 @@ object PipBlackHeal {
             PipRenderPlan.Mode.MIRROR -> true
             null -> false
         }
+
+    /**
+     * 「发黑的空帧」能不能当作「承载应用没画」的证据？（**纯函数**，可单测）
+     *
+     * ## 为什么要按渲染路线分
+     *
+     * | 路线 | 承载画面画在哪 | 「黑 + 无结构」意味着 |
+     * |---|---|---|
+     * | [PipRenderPlan.Mode.MIRROR] | 我们自己窗口的 `TextureView`（窗口缓冲） | 那块**确实没有应用画面** ⇒ 认 |
+     * | [PipRenderPlan.Mode.LAYER] | 独立 SurfaceFlinger 图层（窗口挖洞） | 可能只是**采不到图层**（`0xFF000000` 黑洞） ⇒ 不认 |
+     * | `null`（降级卡片 / 还没建好） | 没有承载面 | 判不准 ⇒ 不认 |
+     *
+     * 第 130 轮就是被这个洞坑过一次：不透明窗口下 `PixelCopy` 拷到黑洞，
+     * 旧判据把**正常的高德**判成黑屏并重启了它。所以 `LAYER` 路线上，
+     * 「发黑的空帧」必须继续走 [sawContent] / 已自愈过那道闸（见 [decide]）。
+     *
+     * 注意：**非黑**的空帧（[com.cardesk.launcher.core.PipSampleGate.Frame.BLANK]，
+     * 日间白底那种）不受这条限制 —— 黑洞不会白得发亮。
+     *
+     * @param activeMode 当前承载内容实际走的路线（null = 没有承载面）
+     */
+    fun darkBlankCanMeanLost(activeMode: PipRenderPlan.Mode?): Boolean =
+        activeMode == PipRenderPlan.Mode.MIRROR
+
+    /**
+     * 外部全屏覆盖层（360 环影 / 厂商 AVM 窗口）显示期间，看门狗要不要**完全停手**？
+     *
+     * ## 为什么必须停（验收阻断项 1）
+     *
+     * 360 画面是厂商窗口盖在桌面**之上**，桌面收不到 `onStop`（本次诊断包实证 0 条），
+     * 所以 `isOnScreen` / `isShown` / `contentVisible` / 熄屏判据全是 true ——
+     * 覆盖层期间看门狗会照常采样。而承载应用被盖住时**本来就可能停画**，
+     * 于是「倒车入库看 360 超过 12 秒」就会被判成空帧 → 重发启动 / 重建承载面：
+     *
+     * 1. **抢焦点、干扰倒车影像**（行车安全）；
+     * 2. 提前把 `STAGE_NONE → RELAUNCH → REBUILD` 的配额用光，
+     *    等 360 真正退出、真需要自愈时反而直接进「已重建，放弃」。
+     *
+     * ⇒ 覆盖层显示期间：不采样、不体检、不搬屏、不自愈；等它退出再按需补一次唤醒。
+     *
+     * @param externalOverlayOn 外部全屏覆盖层是否正在显示
+     */
+    fun suspendedByOverlay(externalOverlayOn: Boolean): Boolean = externalOverlayOn
 
     /**
      * 每一级自愈之间的冷却。
@@ -230,11 +307,24 @@ object PipBlackHeal {
      * 3. **连续盲帧够多**（[blindMeansLost] 成立时）—— 长时间「看不见承载面」。
      *    承载面没有画面时，窗口缓冲在承载面位置是**透明的洞**，
      *    采样的第一表现是 BLIND 而不是黑帧（长黑轮真车证据）⇒ 必须有这条兜底。
+     * 4. **连续空帧够多** —— 「采样看得见，但整片没有结构」⇒ 只剩容器底色
+     *    （日间白屏 / 夜间黑屏，BUG-20261202-02）。这条分两档（验收阻断项 2）：
+     *    - **非黑空帧**（`PipSampleGate.Frame.BLANK`，日间白底那种）⇒ **不要求** [sawContent]：
+     *      它证明的是「我们的窗口缓冲里没有应用画面」，而且不可能是「采不到」的黑洞；
+     *    - **发黑的空帧**（`PipSampleGate.Frame.BLACK` + 无结构，夜间深灰底那种）⇒ 仍受
+     *      [darkBlankCanMeanLost]（渲染路线）/ [sawContent] / 已自愈过 的约束 ——
+     *      `LAYER` 路线下「黑」可能只是拿不到应用图层（第 130 轮回滚的那条），
+     *      不能拿它当「应用没画」的证据。
+     *
+     * ## 外部全屏覆盖层（360 环影）显示期间一律不动手
+     *
+     * 见 [suspendedByOverlay]：倒车影像盖在桌面之上，此时既不该采样自愈，
+     * 也不该抢焦点 —— 否则倒车超过 12 秒就会把承载应用重启，还可能提前耗尽自愈配额。
      *
      * ## 然后
      *
-     * 4. 冷却过了才动手（别连着重启）。
-     * 5. 已重建过还黑 → **放弃**（绝不能无限重启承载应用）。
+     * 5. 冷却过了才动手（别连着重启）。
+     * 6. 已重建过还黑 → **放弃**（绝不能无限重启承载应用）。
      *
      * @param healStage 已经自愈到第几级（[STAGE_NONE] = 还没自愈过）
      * @param sawContent 探针见过**应用画面**（像素判黑的第一道闸）
@@ -245,6 +335,12 @@ object PipBlackHeal {
      * @param blindStreakLimit 连续盲帧到多少帧才算「没有画面」
      * @param blindMeansLost 当前配置下盲帧是否真的代表「没有画面」
      *   （见 [blindCanMeanLost]；半透明窗口下必须传 false）
+     * @param consecutiveBlank 连续「整片没有结构」的帧数（含发黑的空帧）
+     * @param consecutiveBrightBlank 其中「非黑」的那一段连续帧数（日间白底那一档）
+     * @param blankStreakLimit 连续空帧到多少帧才算「没有画面」
+     * @param darkBlankCanMeanLost 当前渲染路线下，「发黑的空帧」能不能当作「应用没画」的证据
+     *   （见 [darkBlankCanMeanLost]；`LAYER` 路线必须传 false）
+     * @param externalOverlayOn 外部全屏覆盖层（360 环影）是否正在显示 —— 显示期间一律不动手
      */
     fun decide(
         healStage: Int,
@@ -256,7 +352,21 @@ object PipBlackHeal {
         consecutiveBlind: Int = 0,
         blindStreakLimit: Int = BLIND_STREAK_LIMIT,
         blindMeansLost: Boolean = false,
+        consecutiveBlank: Int = 0,
+        consecutiveBrightBlank: Int = 0,
+        blankStreakLimit: Int = BLANK_STREAK_LIMIT,
+        darkBlankCanMeanLost: Boolean = false,
+        externalOverlayOn: Boolean = false,
     ): Decision {
+        // —— 覆盖层闸（验收阻断项 1）——
+        //
+        // 360 倒车影像 / 任何厂商全屏覆盖层显示期间，用户看的是那块画面：
+        // 桌面这侧的采样没有参考意义（承载应用被盖住本来就可能停画），
+        // 而自愈动作（重发启动 / 重建承载面 / 聚焦承载栈）会**抢焦点、干扰倒车影像**，
+        // 还会提前把 STAGE_NONE→RELAUNCH→REBUILD 的配额用光，等 360 退出时反而没得修。
+        if (suspendedByOverlay(externalOverlayOn)) {
+            return Decision(Action.NONE, "外部全屏覆盖层显示中（360 环影），暂停体检与自愈")
+        }
         // —— 已经重建过还黑 → 放弃（绝不能无限重启承载应用）——
         if (healStage >= STAGE_REBUILD) {
             return Decision(Action.NONE, "已重建过承载面仍黑，放弃（不再反复重启）")
@@ -276,7 +386,19 @@ object PipBlackHeal {
         //    不再等画面证据 —— 这次要升级到「重建承载面」才有救。
         val hasBlindEvidence = blindMeansLost && (sawContent || healStage >= STAGE_RELAUNCH)
         val blackByBlind = hasBlindEvidence && consecutiveBlind >= blindStreakLimit
-        if (!blackByTask && !blackByPixels && !blackByBlind) {
+        // —— 判据 4：连续空帧（BUG-20261202-02 新增；验收阻断项 2 分档）——
+        //
+        // 「采样看得见，但整片没有结构」= 只剩容器底色（日间白屏 / 夜间黑屏）。
+        //
+        // 分两档，因为「黑」这个词有两种来源：
+        //   · 非黑空帧（Frame.BLANK）：日间白底那种，绝不可能来自「采不到图层」的洞 ⇒ 免 sawContent；
+        //   · 发黑的空帧（Frame.BLACK + 无结构）：夜间深灰底确实是这样，但 LAYER 路线下的
+        //     0xFF000000 黑洞也长这样（第130轮把正常高德重启过）⇒ 必须过路线/见过画面这道闸。
+        val blankReached = blankStreakLimit > 0 && consecutiveBlank >= blankStreakLimit
+        val brightBlankReached = blankStreakLimit > 0 && consecutiveBrightBlank >= blankStreakLimit
+        val darkBlankAllowed = darkBlankCanMeanLost || sawContent || healStage >= STAGE_RELAUNCH
+        val blackByBlank = brightBlankReached || (blankReached && darkBlankAllowed)
+        if (!blackByTask && !blackByPixels && !blackByBlind && !blackByBlank) {
             return Decision.NONE
         }
         // —— 冷却 ——
@@ -287,6 +409,11 @@ object PipBlackHeal {
         val why = when {
             blackByTask -> "承载应用的 Activity 不在我们的 VirtualDisplay 上"
             blackByPixels -> "连续黑帧 $consecutiveBlack 帧"
+            brightBlankReached ->
+                "连续 $consecutiveBlank 帧整片没有结构（只剩容器底色：日间白屏 / 夜间黑屏）"
+
+            blackByBlank ->
+                "连续 $consecutiveBlank 帧整片没有结构且整体发黑（夜间黑屏；渲染路线/见过画面证据已满足）"
             else -> "连续 $consecutiveBlind 帧看不见承载面（窗口缓冲在承载面位置是透明洞，长时间没有画面）"
         }
         return Decision(

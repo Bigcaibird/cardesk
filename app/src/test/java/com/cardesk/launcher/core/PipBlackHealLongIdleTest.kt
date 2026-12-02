@@ -50,11 +50,36 @@ class PipBlackHealLongIdleTest {
         var consecutiveBlack = 0
         var consecutiveBlind = 0
 
+        /**
+         * 连续空帧（整片没有结构，含发黑的空帧）——
+         * [com.cardesk.launcher.ui.pip.PipFrameProbe.consecutiveBlank]。
+         */
+        var consecutiveBlank = 0
+
+        /** 其中「非黑」的那一段 —— [com.cardesk.launcher.ui.pip.PipFrameProbe.consecutiveBrightBlank]。 */
+        var consecutiveBrightBlank = 0
+
         /** 探针「见过应用画面」——[com.cardesk.launcher.ui.pip.PipFrameProbe.sawContent]。 */
         var sawContent = false
 
-        fun feed(vararg frames: PipSampleGate.Frame): Probe {
-            frames.forEach { frame ->
+        /**
+         * 一帧采样：判定 + **整片有没有结构**。
+         *
+         * 结构信号是验收阻断项 2 的关键 —— 探针里它来自
+         * [PipSampleGate.isFeatureless]，这里必须一起模拟，否则测不出
+         * 「暗色有结构的地图被误算成空帧」。
+         */
+        data class Sample(
+            val frame: PipSampleGate.Frame,
+            val featureless: Boolean = frame == PipSampleGate.Frame.BLANK,
+        )
+
+        fun feed(vararg frames: PipSampleGate.Frame): Probe =
+            feedSamples(*frames.map { Sample(it) }.toTypedArray())
+
+        fun feedSamples(vararg samples: Sample): Probe {
+            samples.forEach { sample ->
+                val frame = sample.frame
                 if (frame == PipSampleGate.Frame.BLIND) {
                     consecutiveBlind++
                 } else {
@@ -62,6 +87,13 @@ class PipBlackHealLongIdleTest {
                     sawContent = PipSampleGate.nextSawContent(sawContent, frame)
                 }
                 consecutiveBlack = PipSampleGate.nextBlackStreak(consecutiveBlack, frame)
+                consecutiveBlank =
+                    PipSampleGate.nextBlankStreak(consecutiveBlank, frame, sample.featureless)
+                consecutiveBrightBlank = PipSampleGate.nextBrightBlankStreak(
+                    consecutiveBrightBlank,
+                    frame,
+                    sample.featureless,
+                )
             }
             return this
         }
@@ -70,6 +102,8 @@ class PipBlackHealLongIdleTest {
         fun markHealed() {
             consecutiveBlack = 0
             consecutiveBlind = 0
+            consecutiveBlank = 0
+            consecutiveBrightBlank = 0
             sawContent = false
         }
     }
@@ -80,6 +114,7 @@ class PipBlackHealLongIdleTest {
         taskOffDisplay: Boolean = false,
         sinceLastHealMs: Long = Long.MAX_VALUE,
         blindMeansLost: Boolean = false,
+        darkBlankCanMeanLost: Boolean = false,
     ): PipBlackHeal.Decision = PipBlackHeal.decide(
         healStage = healStage,
         sawContent = probe.sawContent,
@@ -88,6 +123,10 @@ class PipBlackHealLongIdleTest {
         sinceLastHealMs = sinceLastHealMs,
         consecutiveBlind = probe.consecutiveBlind,
         blindMeansLost = blindMeansLost,
+        // 验收阻断项 2：空帧计数必须完整串进来，否则守护测试看不到真实链路。
+        consecutiveBlank = probe.consecutiveBlank,
+        consecutiveBrightBlank = probe.consecutiveBrightBlank,
+        darkBlankCanMeanLost = darkBlankCanMeanLost,
     )
 
     // ---------------------------------------------------------------- ① 真黑帧照常自愈
@@ -329,5 +368,81 @@ class PipBlackHealLongIdleTest {
             PipBlackHeal.BLIND_STREAK_LIMIT > PipBlackHeal.BLACK_STREAK_LIMIT,
         )
         assertEquals(3, PipBlackHeal.BLACK_STREAK_LIMIT)
+    }
+
+    // ------------------------------------------------- 验收阻断项 2：结构 vs 黑（端到端）
+
+    /**
+     * 验收实测形状：夜间隧道底色 luma≈18、路网 luma≈38（亮像素 0% ⇒ `isBlackFrame` 判黑），
+     * 但**有结构**。真实链路：`classify` → `BLACK`，`isFeatureless` → false，
+     * 空帧计数必须**清零**，不能 12 秒后把正常夜间导航重启掉。
+     */
+    @Test
+    fun `暗色有结构的地图 不累加空帧也不自愈`() {
+        val dark = Probe.Sample(PipSampleGate.Frame.BLACK, featureless = false)
+        // 冷启动就停在这张暗色有结构的地图上（还没画出「见过画面」那一帧）
+        val probe = Probe().feedSamples(dark, dark, dark, dark, dark)
+        assertFalse(probe.sawContent)
+        assertEquals("有结构的暗帧不能算空帧", 0, probe.consecutiveBlank)
+        assertEquals(0, probe.consecutiveBrightBlank)
+        // 用**最宽松**的 MIRROR 路线来测：空帧判据仍然不该动手（因为计数是 0）。
+        assertEquals(Action.NONE, decide(probe, darkBlankCanMeanLost = true).action)
+    }
+
+    /**
+     * 阻断项 2 的核心回归：`LAYER` 路线（`ActivityView` 独立图层 + 不透明窗口）
+     * 下，`PixelCopy` 可能拷到整片黑（`0xFF000000`，无结构）。这**不是**「应用没画」，
+     * 冷启动 12 秒后重启正常应用是第 130 轮踩过的坑 ⇒ 必须过 `sawContent` 闸。
+     */
+    @Test
+    fun `LAYER路线 没看过画面的纯黑黑洞不误触发自愈`() {
+        val hole = Probe.Sample(PipSampleGate.Frame.BLACK, featureless = true)
+        val probe = Probe().feedSamples(hole, hole, hole, hole, hole)
+        assertFalse(probe.sawContent)
+        assertEquals("空帧计数照样累加（结构判据说了算）", 5, probe.consecutiveBlank)
+        val d = decide(probe, darkBlankCanMeanLost = false) // LAYER
+        assertEquals(Action.NONE, d.action)
+    }
+
+    /**
+     * 同一串帧，`MIRROR` 路线（画进我们自己的窗口缓冲，采样就是事实）⇒ 真·夜间黑屏，
+     * 没看过画面也要自愈 —— 这正是用户报的「夜间黑屏」。
+     */
+    @Test
+    fun `MIRROR路线 没看过画面的夜间黑屏正确触发空帧自愈`() {
+        val dark = Probe.Sample(PipSampleGate.Frame.BLACK, featureless = true)
+        val probe = Probe().feedSamples(dark, dark, dark, dark, dark)
+        assertFalse(probe.sawContent)
+        assertEquals(0, probe.consecutiveBrightBlank)
+        val d = decide(probe, darkBlankCanMeanLost = true) // MIRROR
+        assertEquals(Action.RELAUNCH, d.action)
+        assertTrue("理由要能看出是「整片没有结构」", d.reason.contains("整片没有结构"))
+    }
+
+    /** 日间白底（非黑空帧）：任何路线都免 `sawContent`。 */
+    @Test
+    fun `日间白底空帧 任何路线都不需要见过画面`() {
+        val white = Probe.Sample(PipSampleGate.Frame.BLANK, featureless = true)
+        val probe = Probe().feedSamples(white, white, white, white)
+        assertEquals(4, probe.consecutiveBrightBlank)
+        assertEquals(Action.RELAUNCH, decide(probe, darkBlankCanMeanLost = false).action)
+    }
+
+    /** 360 覆盖期间：证据拉满也不许动手（看门狗已提前 return，这里是判定侧兜底）。 */
+    @Test
+    fun `360覆盖期间 连续空帧也不自愈`() {
+        val white = Probe.Sample(PipSampleGate.Frame.BLANK, featureless = true)
+        val probe = Probe().feedSamples(white, white, white, white, white)
+        val d = PipBlackHeal.decide(
+            healStage = PipBlackHeal.STAGE_NONE,
+            sawContent = probe.sawContent,
+            taskOffDisplay = true,
+            consecutiveBlack = probe.consecutiveBlack,
+            sinceLastHealMs = Long.MAX_VALUE,
+            consecutiveBlank = probe.consecutiveBlank,
+            consecutiveBrightBlank = probe.consecutiveBrightBlank,
+            externalOverlayOn = true,
+        )
+        assertEquals(Action.NONE, d.action)
     }
 }

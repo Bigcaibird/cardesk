@@ -131,6 +131,27 @@ import com.cardesk.launcher.ui.embed.ActivityEmbed
  * 而旧规则在盲帧上把连续黑帧清零 ⇒ 自愈永不触发。
  * 现在盲帧**保持**连续黑帧计数（见 [PipSampleGate.nextBlackStreak]），
  * 并且 [PipBlackHeal] 用 [consecutiveBlind] 与 [BLIND_STREAK_LIMIT] 单独兜底。
+ *
+ * ## BUG-20261202-02：日间白屏 / 夜间黑屏（**空帧**）
+ *
+ * 用户报：倒车 360 退出、偏航重新规划之后，导航画中画**日间白屏、夜间黑屏**，
+ * 点全屏再返回才恢复。那块区域其实只剩**容器自己的底色**（承载应用一帧都没画），
+ * 它在采样数据里的形态是：
+ *
+ * - 采样**可用**：不透明实心像素，不是透明洞；
+ * - 亮度要么很高（日间卡面那层白 `0xBAFFFFFF`）、要么很低（夜间 `0xA8161B22`）；
+ * - **整片一个颜色**：没路网、没文字、没图标。
+ *
+ * 老判据没有一条认得出这种帧（它既不是 BLIND，也不是 BLACK —— 日间白得发亮），
+ * 于是被当成 [PipSampleGate.Frame.CONTENT]「有画面」⇒ 自愈永不触发。
+ * 也正因为旧版**从不把它记成异常**（最多每 30 帧一条 DEBUG 采样，`black=false`），
+ * 真车诊断包里完全看不出问题。
+ *
+ * 现在每帧多算一条**结构判据**（[PipSampleGate.isFeatureless]）：
+ * 整片只有一个颜色、没有边（真实的承载画面一定会有路网/文字/图标）。
+ * 判成 [PipSampleGate.Frame.BLANK] 时累加 [consecutiveBlank]，
+ * 由 [PipBlackHeal] 在连续 [PipBlackHeal.BLANK_STREAK_LIMIT] 帧后按「没有画面」自愈 ——
+ * 白屏黑屏走同一条判据，与日夜配色无关。
  */
 class PipFrameProbe(private val view: View) {
 
@@ -168,6 +189,37 @@ class PipFrameProbe(private val view: View) {
      */
     @Volatile
     var consecutiveBlind: Int = 0
+        private set
+
+    /**
+     * 最近一帧是不是**空帧**（采样看得见，但整片没有结构 = 只剩容器底色）。
+     *
+     * BUG-20261202-02 新增：日间白屏就是这种帧（不透明、亮、一点结构都没有）。
+     * 夜间深灰底也走这里（它同时会被判成 `black`，`black`/`blank` 可以同时为 true）。
+     */
+    @Volatile
+    var blank: Boolean = false
+        private set
+
+    /**
+     * 连续空帧的帧数（**整片没有结构**，含发黑的空帧）。
+     *
+     * 只有「看得见 + 没有结构」才累加：暗色但**有结构**的地图会清零
+     * （见 [PipSampleGate.nextBlankStreak] 与验收阻断项 2）。
+     * 参与「没有画面」判据（[PipBlackHeal.BLANK_STREAK_LIMIT]）。
+     */
+    @Volatile
+    var consecutiveBlank: Int = 0
+        private set
+
+    /**
+     * 其中「**非黑**空帧」的连续帧数（日间白底那一档）。
+     *
+     * `PipBlackHeal` 用它对 `LAYER` 路线开一档免检：非黑空帧不可能是「采不到图层的黑洞」，
+     * 所以不必等「见过画面」；而发黑的空帧仍要过那道闸（见 `PipBlackHeal.darkBlankCanMeanLost`）。
+     */
+    @Volatile
+    var consecutiveBrightBlank: Int = 0
         private set
 
     /**
@@ -341,6 +393,10 @@ class PipFrameProbe(private val view: View) {
         // 第224轮：换承载应用 / 换壁纸后，看不见的状态不能带过来。
         blind = false
         consecutiveBlind = 0
+        // BUG-20261202-02：空帧状态同理 —— 换了应用不能带着上一块的空帧计数。
+        blank = false
+        consecutiveBlank = 0
+        consecutiveBrightBlank = 0
         opaquePct = -1
         samples = 0
         consecutiveUnsampleable = 0
@@ -360,6 +416,11 @@ class PipFrameProbe(private val view: View) {
         // 长黑轮：自愈后盲帧计数也要归零，否则「刚重启完又满了」
         // 会立刻触发下一级自愈（虽然还有冷却兜底，但没必要抢跑）。
         consecutiveBlind = 0
+        // BUG-20261202-02：空帧计数同理归零 —— 自愈动作本身（重发启动 / 重建承载面）
+        // 会让承载面重新开始出图，别让旧计数立刻顶上第二级。
+        blank = false
+        consecutiveBlank = 0
+        consecutiveBrightBlank = 0
         sawContent = false
         consecutiveUnsampleable = 0
         lastLoggedUnsampleable = 0
@@ -421,14 +482,13 @@ class PipFrameProbe(private val view: View) {
         runCatching { bmp.getPixels(pixels, 0, SAMPLE_W, 0, 0, SAMPLE_W, SAMPLE_H) }
             .onFailure { return }
         var maxLuma = 0
+        var minLuma = 255
         var sumLuma = 0L
         var bright = 0
         for (p in pixels) {
-            val r = (p shr 16) and 0xFF
-            val g = (p shr 8) and 0xFF
-            val b = p and 0xFF
-            val luma = (r * 299 + g * 587 + b * 114) / 1000
+            val luma = PipSampleGate.luma(p)
             if (luma > maxLuma) maxLuma = luma
+            if (luma < minLuma) minLuma = luma
             sumLuma += luma
             if (luma >= BRIGHT_LUMA) bright++
         }
@@ -445,9 +505,16 @@ class PipFrameProbe(private val view: View) {
         // 闸门规则见 [PipSampleGate]：不透明像素占比太低 ⇒ 这一帧「采样不可用」。
         val opaqueRatio = PipSampleGate.opaqueRatio(pixels)
         opaquePct = (opaqueRatio * 100).toInt()
+        // —— BUG-20261202-02：整片有没有结构 ——
+        //
+        // 真承载画面一定会有路网 / 文字 / 图标；只剩容器底色时整片平滑无边界
+        //（日间白屏、夜间黑屏都是这个形态）。判据与阈值都在 [PipSampleGate] 里，
+        // 这里只负责把像素数组喂进去。
+        val featureless = PipSampleGate.isFeatureless(pixels, SAMPLE_W, SAMPLE_H)
         val frame = PipSampleGate.classify(
             opaqueRatio = opaqueRatio,
             blackByPixels = isBlackFrame(maxLuma, avgLuma, brightRatio),
+            featurelessByPixels = featureless,
         )
 
         if (frame == PipSampleGate.Frame.BLIND) {
@@ -459,6 +526,9 @@ class PipFrameProbe(private val view: View) {
             blind = true
             consecutiveBlind++
             consecutiveBlack = PipSampleGate.nextBlackStreak(consecutiveBlack, frame)
+            consecutiveBlank = PipSampleGate.nextBlankStreak(consecutiveBlank, frame, featureless)
+            consecutiveBrightBlank =
+                PipSampleGate.nextBrightBlankStreak(consecutiveBrightBlank, frame, featureless)
             if (!wasBlind) {
                 // 状态翻转 → WARN，真车诊断包里能看到「为什么这一轮不判黑」。
                 Logx.w(
@@ -496,10 +566,80 @@ class PipFrameProbe(private val view: View) {
         consecutiveBlind = 0
 
         val isBlack = frame == PipSampleGate.Frame.BLACK
+        // —— 空帧 = 「看得见 + 整片没有结构」，与黑不黑**无关**（验收阻断项 2）——
+        //
+        // 夜里容器底是深灰/纯黑，会被 isBlackFrame 判成 BLACK；它到底是不是「应用没画」，
+        // 只能由结构判据回答。所以 blank 不能写成 `frame == BLANK`（那样夜间空帧永远不算），
+        // 也不能对 BLACK 无条件算（那样暗色有结构的地图会被误杀）。
+        val isFeaturelessFrame = featureless
+        val isBlank = frame != PipSampleGate.Frame.BLIND &&
+            frame != PipSampleGate.Frame.CONTENT &&
+            isFeaturelessFrame
         val wasBlack = black
+        val wasBlank = blank
         black = isBlack
+        blank = isBlank
         consecutiveBlack = PipSampleGate.nextBlackStreak(consecutiveBlack, frame)
+        consecutiveBlank = PipSampleGate.nextBlankStreak(consecutiveBlank, frame, featureless)
+        consecutiveBrightBlank =
+            PipSampleGate.nextBrightBlankStreak(consecutiveBrightBlank, frame, featureless)
         sawContent = PipSampleGate.nextSawContent(sawContent, frame)
+        // —— BUG-20261202-02：空帧单独记一条 WARN ——
+        //
+        // 这是「白屏」在日志里的**唯一证据**：旧版这里只会走进普通的
+        // 「采样 black=false」那条（每 30 帧一条 DEBUG），看不出异常。
+        // 翻转时记 WARN、持续时限频 DEBUG。
+        if (isBlank && !wasBlank) {
+            Logx.w(
+                LogTags.NAV_UI,
+                "画中画画面采样：整片没有结构（只剩容器底色）",
+                "opaquePct" to opaquePct,
+                "black" to isBlack,
+                "maxLuma" to maxLuma,
+                "avgLuma" to avgLuma,
+                "spanLuma" to (maxLuma - minLuma),
+                "blank" to consecutiveBlank,
+                "brightBlank" to consecutiveBrightBlank,
+                "rect" to lastSampleRect,
+                "note" to "白屏 / 黑屏的形态：采样看得见，但承载应用一帧都没画",
+            )
+        } else if (!isBlank && wasBlank) {
+            // 验收阻断项 2：只有**真看见画面**（CONTENT）才算「恢复」。
+            // 从 BLANK 转到「有结构的黑帧」时不是恢复（画面还是暗的），
+            // 旧版会在这种翻转上误打「重新有画面」。
+            if (frame == PipSampleGate.Frame.CONTENT) {
+                Logx.w(
+                    LogTags.NAV_UI,
+                    "画中画画面采样：空帧结束（重新有画面）",
+                    "opaquePct" to opaquePct,
+                    "maxLuma" to maxLuma,
+                    "avgLuma" to avgLuma,
+                    "blank" to consecutiveBlank,
+                    "rect" to lastSampleRect,
+                )
+            } else {
+                Logx.d(
+                    LogTags.NAV_UI,
+                    "画中画画面采样：空帧结束（画面恢复结构，但仍发黑）",
+                    "opaquePct" to opaquePct,
+                    "black" to isBlack,
+                    "maxLuma" to maxLuma,
+                    "blank" to consecutiveBlank,
+                    "rect" to lastSampleRect,
+                )
+            }
+        } else if (isBlank && samples % LOG_EVERY_N_FRAMES == 0) {
+            Logx.d(
+                LogTags.NAV_UI,
+                "画中画画面采样：仍然是空帧",
+                "opaquePct" to opaquePct,
+                "black" to isBlack,
+                "maxLuma" to maxLuma,
+                "blank" to consecutiveBlank,
+                "brightBlank" to consecutiveBrightBlank,
+                "rect" to lastSampleRect,
+            )
+        }
         // —— 限频：只在「黑白状态翻转」或每 [LOG_EVERY_N_FRAMES] 帧记一条 ——
         // 看门狗 3s 一帧，每帧都记会把车机磁盘刷爆（第 N 轮踩过的坑）。
         val flipped = wasBlack != isBlack
@@ -517,7 +657,7 @@ class PipFrameProbe(private val view: View) {
                 "rect" to lastSampleRect,
                 "note" to "已通过 alpha 闸门：这一帧确实能看见承载面",
             )
-        } else if (samples % LOG_EVERY_N_FRAMES == 0) {
+        } else if (!isBlank && samples % LOG_EVERY_N_FRAMES == 0) {
             Logx.d(
                 LogTags.NAV_UI,
                 "画中画画面采样",

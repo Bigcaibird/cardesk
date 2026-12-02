@@ -200,4 +200,193 @@ class PipSampleGateTest {
         assertTrue(PipSampleGate.nextSawContent(true, PipSampleGate.Frame.BLACK))
         assertTrue(PipSampleGate.nextSawContent(true, PipSampleGate.Frame.BLIND))
     }
+
+    // ---------------------------------------------------------------- 空帧判据（BUG-20261202-02）
+    //
+    // 用户报：倒车 360 退出 / 偏航重算之后，导航画中画**日间白屏、夜间黑屏**，
+    // 点全屏再返回才恢复。白屏这块只剩卡面底色：不透明、亮、整片没有结构 ——
+    // 老判据（黑 / 盲）全都够不着，被当成「有画面」⇒ 自愈永不触发。
+    // 这一组把「没有结构 = 没有画面」这条契约钉死。
+
+    /** 造一张 `w×h` 的采样图（`gray` 或 `gray(x,y)`）。 */
+    private fun frame(w: Int = 64, h: Int = 36, gray: (Int, Int) -> Int): IntArray =
+        IntArray(w * h) { i ->
+            val v = gray(i % w, i / w).coerceIn(0, 255)
+            0xFF000000.toInt() or (v shl 16) or (v shl 8) or v
+        }
+
+    @Test
+    fun `整片纯白的采样图判为空帧`() {
+        val pixels = frame { _, _ -> 255 }
+        assertTrue(
+            "日间白屏就是这个形态：不透明、亮、一点结构都没有",
+            PipSampleGate.isFeatureless(pixels, 64, 36),
+        )
+        assertEquals(
+            "空帧不能被当成「有画面」—— 它正是用户看到的白屏",
+            PipSampleGate.Frame.BLANK,
+            PipSampleGate.classify(
+                opaqueRatio = 1.0,
+                blackByPixels = false,
+                featurelessByPixels = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `整片纯黑仍优先判黑 不走空帧`() {
+        // 夜间容器底是黑的：老的黑帧判据先命中（它带着「必须见过画面」的防误判闸），
+        // 不能因为「也符合空帧」就改走空帧分支。
+        assertEquals(
+            PipSampleGate.Frame.BLACK,
+            PipSampleGate.classify(
+                opaqueRatio = 1.0,
+                blackByPixels = true,
+                featurelessByPixels = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `卡面底色那种平滑渐变也算空帧`() {
+        // 玻璃面 + 模糊壁纸底图：整片是缓变（相邻差 1~2），没有任何边界。
+        val pixels = frame { x, _ -> 232 + x / 16 }
+        assertTrue(PipSampleGate.isFeatureless(pixels, 64, 36))
+    }
+
+    @Test
+    fun `地图那种有路网文字的采样图不算空帧`() {
+        // 模拟缩略图里的地图：深底 + 亮路网 / 文字块（大量高对比边界）。
+        val pixels = frame { x, y ->
+            if ((x + y) % 3 == 0 || x % 7 == 0) 235 else 32
+        }
+        assertFalse(
+            "真承载画面一定有结构（路网/文字/图标），绝不能判成空帧",
+            PipSampleGate.isFeatureless(pixels, 64, 36),
+        )
+        assertEquals(
+            PipSampleGate.Frame.CONTENT,
+            PipSampleGate.classify(
+                opaqueRatio = 1.0,
+                blackByPixels = false,
+                featurelessByPixels = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `只有一两个像素的微小噪点仍算空帧`() {
+        val pixels = frame { x, y -> if (x == 10 && y == 10) 255 else 240 }
+        assertTrue(
+            "模拟器/压缩带来的零星噪点不该把「没有画面」洗成「有画面」",
+            PipSampleGate.isFeatureless(pixels, 64, 36),
+        )
+    }
+
+    @Test
+    fun `亮度跨度太大的平滑过渡不算空帧`() {
+        // 跨度超过 FLAT_LUMA_SPAN_MAX 的缓变：可能是应用自己画的整页渐变，
+        // 判空帧会误伤 —— 保守方向是「不判」。
+        val pixels = frame { x, _ -> x * 255 / 63 }
+        assertFalse(PipSampleGate.isFeatureless(pixels, 64, 36))
+    }
+
+    @Test
+    fun `采样图太小或尺寸对不上时保守返回 false`() {
+        assertFalse(
+            "1 像素没有邻居，谈不上结构 —— 不判空",
+            PipSampleGate.isFeatureless(IntArray(1), 1, 1),
+        )
+        assertFalse(
+            "数组比 w×h 小：参数不对，宁可不动",
+            PipSampleGate.isFeatureless(IntArray(10) { 0xFFFFFFFF.toInt() }, 64, 36),
+        )
+    }
+
+    @Test
+    fun `空帧计入连续空帧 但不计入连续黑帧`() {
+        assertEquals(1, PipSampleGate.nextBlankStreak(0, PipSampleGate.Frame.BLANK, true))
+        assertEquals(2, PipSampleGate.nextBlankStreak(1, PipSampleGate.Frame.BLANK, true))
+        assertEquals(
+            "空帧不是黑帧：白屏不能把「连续黑帧」顶上去（那是另一条判据）",
+            2,
+            PipSampleGate.nextBlackStreak(2, PipSampleGate.Frame.BLANK),
+        )
+        assertEquals(
+            "真看见画面才清零",
+            0,
+            PipSampleGate.nextBlankStreak(3, PipSampleGate.Frame.CONTENT, false),
+        )
+        assertEquals(
+            "看不见（盲帧）只是没证据，不清零",
+            3,
+            PipSampleGate.nextBlankStreak(3, PipSampleGate.Frame.BLIND, false),
+        )
+        assertEquals(
+            "夜间黑屏也属于「整片没有结构」，空帧计数照常累加",
+            3,
+            PipSampleGate.nextBlankStreak(2, PipSampleGate.Frame.BLACK, true),
+        )
+    }
+
+    // ------------------------------------------------- 验收阻断项 2：黑 != 空，结构才算数
+
+    /**
+     * 验收实测的形状：夜间隧道里底色 luma≈18、路网 luma≈38。
+     *
+     * `isBlackFrame` 有一条「亮像素（luma ≥ 48）占比 < 2%」——这种图会判成 [Frame.BLACK]，
+     * 但它**明明有路网结构**。空帧计数只能认结构，不能认「黑」。
+     */
+    @Test
+    fun `暗色有结构的地图帧不累加空帧`() {
+        assertEquals(
+            "有结构 ⇒ 应用在画 ⇒ 空帧计数必须清零（否则会误杀正常夜间地图）",
+            0,
+            PipSampleGate.nextBlankStreak(3, PipSampleGate.Frame.BLACK, featureless = false),
+        )
+        assertEquals(
+            "非黑空帧计数同理：黑帧一律不算（它是另一档，要过 sawContent/路线闸）",
+            0,
+            PipSampleGate.nextBrightBlankStreak(3, PipSampleGate.Frame.BLACK, featureless = false),
+        )
+    }
+
+    @Test
+    fun `整片真的没有结构的黑帧仍算空帧`() {
+        // 夜间容器底（0xA8161B22 之类）：会命中 isBlackFrame 的「亮像素 < 2%」，
+        // 但整片没有结构 ⇒ 这就是「应用没画」，计数要照常累加。
+        assertEquals(
+            3,
+            PipSampleGate.nextBlankStreak(2, PipSampleGate.Frame.BLACK, featureless = true),
+        )
+    }
+
+    @Test
+    fun `连续非黑空帧单独计数`() {
+        assertEquals(1, PipSampleGate.nextBrightBlankStreak(0, PipSampleGate.Frame.BLANK, true))
+        assertEquals(2, PipSampleGate.nextBrightBlankStreak(1, PipSampleGate.Frame.BLANK, true))
+        assertEquals(
+            "发黑的空帧不算「非黑空帧」—— 那一档必须过 sawContent/路线闸，不能靠它免检",
+            0,
+            PipSampleGate.nextBrightBlankStreak(2, PipSampleGate.Frame.BLACK, featureless = true),
+        )
+        assertEquals(
+            "真看见画面 → 清零",
+            0,
+            PipSampleGate.nextBrightBlankStreak(2, PipSampleGate.Frame.CONTENT, false),
+        )
+        assertEquals(
+            "看不见（盲帧）只是没证据，不清零",
+            2,
+            PipSampleGate.nextBrightBlankStreak(2, PipSampleGate.Frame.BLIND, false),
+        )
+    }
+
+    @Test
+    fun `空帧不算见过画面`() {
+        assertFalse(
+            "空帧里没有应用画面，不能给像素判黑发通行证",
+            PipSampleGate.nextSawContent(false, PipSampleGate.Frame.BLANK),
+        )
+    }
 }
