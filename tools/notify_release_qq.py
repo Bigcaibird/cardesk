@@ -12,6 +12,12 @@ release note**。推送写在 `tools/publish_r2.py` 上传并回读校验成功�
     POST http://127.0.0.1:49717/api/dsh-im/delivery/messages
     {"botId": "...", "targetId": "...", "text": "..."}
 
+49717 是 `qq-bug-intake/dsh_im_relay.py` 的固定端口（launchd 登录项
+`com.cardesk.dsh-im-relay` 常驻），它把请求转给 DSH 当前随机分配的端口 ——
+DSH / Mac 重启后不用改这里，也不会再出现「Connection refused」。
+转发器没起时，本脚本会复用 `qq-bug-intake/dsh_endpoint.py` 现场发现当前
+DSH 端口（只读 GET 探活，不会发消息）。
+
 配置在 `tools/qq-notify.json`（只有 endpoint / botId / targetId，不是密钥），
 也可以用环境变量覆盖：CARDESK_QQ_ENDPOINT / CARDESK_QQ_BOT_ID /
 CARDESK_QQ_TARGET_ID；`CARDESK_QQ_DISABLED=1` 相当于全局关掉。
@@ -33,12 +39,70 @@ import urllib.request
 
 # R2 的公开下载域名；清单里的 apk.url 是对象 key，拼在域名根后面
 DEFAULT_BASE_URL = "https://file.chuxi.bid"
-DEFAULT_MAX_NOTES_CHARS = 1200
+# 0 = 不截断更新说明。以前默认 1200，长 note 会被切掉再补一句「完整说明见弹窗」，
+# 群里看到的更新内容是残缺的；现在完整发送，超出单条长度就分段。
+DEFAULT_MAX_NOTES_CHARS = 0
+# 单条消息字符上限（QQ 单条文本约 5000 字符，留足余量，按行边界切）
+DEFAULT_CHUNK_CHARS = 1800
 CONTACT_LINE = "Cardesk 交流反馈群：170220182"
 
 
 def _script_dir():
     return os.path.dirname(os.path.abspath(__file__))
+
+
+def _load_shared_endpoint_module():
+    """复用 qq-bug-intake/dsh_endpoint.py：同一台机器上发布脚本与机器人共用一套端口发现。
+
+    该模块不在（例如仓库被单独拷到别的机器）时返回 None，调用方退回
+    「环境变量 → 配置 endpoint」的老逻辑，不影响出包与上传。
+    """
+    from pathlib import Path
+
+    shared = Path(__file__).resolve().parents[2] / "qq-bug-intake"
+    if not (shared / "dsh_endpoint.py").is_file():
+        return None
+    if str(shared) not in sys.path:
+        sys.path.insert(0, str(shared))
+    try:
+        import dsh_endpoint  # type: ignore
+    except Exception:  # noqa: BLE001 - 共享模块坏了也不该阻断发布
+        return None
+    return dsh_endpoint
+
+
+THE_ENDPOINT_MODULE = _load_shared_endpoint_module()
+
+
+def _sync_endpoint(cfg):
+    """DSH 每次重启本机 Web 端口都会变；配置文件里写死的端口迟早失效。
+
+    默认地址是固定端口转发器 `http://127.0.0.1:49717`（dsh_im_relay.py，
+    launchd 常驻）。转发器没起时用共享模块现场发现 DSH 当前端口；
+    在 DSH 里跑时 DSH_IM_ENDPOINT / DSH_WEB_URL 优先。
+    """
+    endpoint = str(cfg.get("endpoint") or "").strip()
+    if THE_ENDPOINT_MODULE is None:
+        web_url = str(os.environ.get("DSH_WEB_URL", "")).strip().rstrip("/")
+        if web_url:
+            cfg = dict(cfg)
+            cfg["endpoint"] = f"{web_url}/api/dsh-im/delivery/messages"
+        return cfg
+    from pathlib import Path
+
+    cache = Path(_script_dir()).parent / "build" / ".dsh-im-endpoint.json"
+    try:
+        resolved, source = THE_ENDPOINT_MODULE.resolve(
+            configured=endpoint,
+            cache_path=cache,
+        )
+    except Exception:  # noqa: BLE001 - 发现失败时保留原配置
+        return cfg
+    cfg = dict(cfg)
+    if resolved:
+        cfg["endpoint"] = resolved
+    cfg["_endpointSource"] = source
+    return cfg
 
 
 def load_config(path=""):
@@ -59,7 +123,7 @@ def load_config(path=""):
         if value.strip():
             cfg[key] = value.strip()
     cfg["_path"] = path
-    return cfg
+    return _sync_endpoint(cfg)
 
 
 def load_manifest(path):
@@ -119,7 +183,7 @@ def compose(manifest, channel="", base_url=DEFAULT_BASE_URL, max_notes_chars=DEF
     if url:
         info.append(f"下载：{url}")
     if sha:
-        info.append(f"SHA-256：{sha[:16]}…")
+        info.append(f"SHA-256：{sha}")
     if info:
         lines.append("")
         lines.extend(info)
@@ -127,6 +191,39 @@ def compose(manifest, channel="", base_url=DEFAULT_BASE_URL, max_notes_chars=DEF
     if CONTACT_LINE not in notes:
         lines.extend(["", CONTACT_LINE])
     return "\n".join(lines).strip() + "\n"
+
+
+def split_message(text, limit=DEFAULT_CHUNK_CHARS):
+    """按行边界把一条消息切成多段，避免被 QQ 单条长度上限截断。
+
+    只有单行本身就超过 limit 时，才在该行内部退到空白/标点处切。
+    """
+    text = str(text or "").rstrip("\n")
+    if limit <= 0 or len(text) <= limit:
+        return [text]
+    parts = []
+    current = ""
+    for line in text.split("\n"):
+        piece = line
+        while len(piece) > limit:
+            cut = max(piece.rfind(ch, 0, limit) for ch in " ，,、；;")
+            if cut <= 0:
+                cut = limit
+            if current:
+                parts.append(current)
+                current = ""
+            parts.append(piece[:cut].rstrip())
+            piece = piece[cut:].lstrip()
+        if not current:
+            current = piece
+        elif len(current) + 1 + len(piece) <= limit:
+            current += "\n" + piece
+        else:
+            parts.append(current)
+            current = piece
+    if current:
+        parts.append(current)
+    return parts
 
 
 def post_text(text, cfg):
@@ -173,7 +270,9 @@ def main():
     ap.add_argument("--channel", default="", help="通道（默认取清单里的 channel）")
     ap.add_argument("--base-url", default=DEFAULT_BASE_URL, help="下载域名根，用来补全 apk.url")
     ap.add_argument("--max-notes-chars", type=int, default=DEFAULT_MAX_NOTES_CHARS,
-                    help=f"更新说明最多字符数（默认 {DEFAULT_MAX_NOTES_CHARS}，0 = 不截断）")
+                    help=f"更新说明最多字符数（默认 {DEFAULT_MAX_NOTES_CHARS} = 完整发送；刻意截断才给正数）")
+    ap.add_argument("--chunk-chars", type=int, default=DEFAULT_CHUNK_CHARS,
+                    help=f"单条消息字符上限，超出按行自动分段（默认 {DEFAULT_CHUNK_CHARS}，0 = 不分段）")
     ap.add_argument("--dry-run", action="store_true", help="只打印要发的内容，不真的发")
     ap.add_argument("--quiet", action="store_true", help="成功时不打印消息正文")
     args = ap.parse_args()
@@ -200,12 +299,19 @@ def main():
         print("== 已按配置跳过 QQ 群推送（CARDESK_QQ_DISABLED / enabled=false）。")
         return 0
 
-    ok, detail = post_text(text, cfg)
-    if not ok:
-        print(f"!! QQ 群推送失败：{detail}", file=sys.stderr)
-        return 3
+    chunks = split_message(text, args.chunk_chars)
+    total = len(chunks)
+    for index, chunk in enumerate(chunks, 1):
+        body = f"（{index}/{total}）\n{chunk}" if total > 1 else chunk
+        ok, detail = post_text(body, cfg)
+        if not ok:
+            where = f"第 {index}/{total} 段：" if total > 1 else ""
+            print(f"!! QQ 群推送失败：{where}{detail}", file=sys.stderr)
+            return 3
+        if total > 1 and not args.quiet:
+            print(f"== 已送达第 {index}/{total} 段")
     if not args.quiet:
-        print(f"== QQ 群推送成功：{detail or 'ok'}")
+        print(f"== QQ 群推送成功：{'共 %d 段' % total if total > 1 else (detail or 'ok')}")
     return 0
 
 

@@ -244,6 +244,11 @@ python3 tools/publish_r2.py --bucket file --channel stable \
   **版本号 + 更新说明 + 下载地址**推送到该 QQ 群（`tools/notify_release_qq.py`，
   走本机 DSH 投递接口，配置见 `tools/qq-notify.json`）。推送失败只告警，
   不影响已经完成的发布；`--no-qq` 跳过本次推送，只出包不上传则不会推送。
+- 群消息**不截断更新说明**：默认完整发送（旧行为是 1200 字硬切再补「完整说明见弹窗」）；
+  超过单条 1800 字（`--chunk-chars`）时按行边界自动分成「（1/2）」「（2/2）」多条依次发。
+  投递地址固定为 `http://127.0.0.1:49717`（`qq-bug-intake/dsh_im_relay.py` 的 launchd 登录项
+  把请求转到 DSH 当前随机端口），DSH / Mac 重启都不用改配置；转发器不可用时脚本会用
+  `qq-bug-intake/dsh_endpoint.py` 现场发现当前端口。
 
 ### 发布状态
 
