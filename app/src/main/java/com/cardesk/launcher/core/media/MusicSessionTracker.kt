@@ -1008,8 +1008,9 @@ class MusicSessionTracker private constructor() {
      *
      * 只认 [MediaSources.PRIMARY_PACKAGES] 里**固定的**三方播放器
      * （QQ 音乐车机版 / 网易云车机版 / 汽水车机版 …），
-     * 「通用音乐 / 蓝牙 / USB」这些**拿不到包名** → 不设目标 →
-     * 桥不会去碰原车音源（见 [MediaBridgePolicy] 顶部的红线）。
+     * 「通用音乐 / 蓝牙 / USB」这些**拿不到固定包名** → 不设兜底目标；
+     * 蓝牙音乐靠会话采样到的来源包名（`com.android.bluetooth` 一类）当目标，
+     * 由桥转报给仪表（见 [MediaBridgePolicy.isBridgeable]）。
      */
     private fun syncControlTarget(ctx: Context) {
         val id = runCatching { Prefs(ctx).musicSource }.getOrNull().orEmpty()
@@ -1034,6 +1035,10 @@ class MusicSessionTracker private constructor() {
      * （[SessionChooser.isUsablePackage] 只过滤自己 / systemui / launcher），
      * 爱趣听的会话在里面 —— 真车诊断包里就看到过
      * `candidatePkgs: com.android.bluetooth(meta=false)` 这种非三方来源。
+     *
+     * **系统蓝牙音乐是例外**：它不是原车自带音源，而是我们要转报给仪表的那一路
+     * （[MediaBridgePolicy.isBluetoothSource]）。把它算进来会让桥一看到手机连上就
+     * 注销让出方控 —— 仪表就再也看不到蓝牙歌名、方控也永远落不到它身上。
      */
     private fun nativeSourcePlaying(): Boolean {
         // 第202轮：只看**真的在放**的会话（位置在推进）。

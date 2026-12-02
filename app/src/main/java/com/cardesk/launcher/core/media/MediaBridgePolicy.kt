@@ -9,10 +9,14 @@ package com.cardesk.launcher.core.media
  * 不看 Android `MediaSession`。想让「仪表显示的歌」和「方控切歌」作用到我们接管的
  * 三方音乐 App，必须把自己注册成原车的一个「在线音乐源」。
  *
- * 但这里有一条**红线**：我们只接管**三方在线播放器**（网易云 / QQ 音乐车机版 / QQ 音乐）。
- * 原车的收音机、USB、蓝牙音乐有它们自己的 owner —— 我们去抢那些 sourceType，
- * 轻则仪表显示错乱，重则原车功能直接失效。参考 UNI 的注释：
- * "Never pose as the original radio/BT/USB owner"。
+ * 接管范围见 [isBridgeable]：**三方在线播放器** + **系统蓝牙音乐**（A2DP / AVRCP 会话）。
+ * 蓝牙音乐在车机上没有独立的 MediaCenter 客户端 —— 仪表既看不到它的歌名，
+ * 方控也落不到它身上；桌面是唯一在读它会话的地方，所以由我们转报成在线音乐源
+ * （只声明 [ONLINE_SOURCE_TYPE]，**不冒充**原车蓝牙 / 收音机 / USB 的 sourceType）。
+ *
+ * 红线不变：原车的收音机 / 多媒体 / USB / 车机自带音源有它们自己的 owner ——
+ * 去抢那些 sourceType，轻则仪表显示错乱，重则原车功能直接失效（UNI 注释：
+ * "Never pose as the original radio/BT/USB owner"）。
  *
  * 把「谁能进、什么时候抢播放权、给原车报什么状态」抽成纯对象，是为了：
  * 1. 能在 JVM 单测里把边界钉死（真车上没有原车 SDK 就没法验）；
@@ -32,9 +36,13 @@ object MediaBridgePolicy {
      * 第127轮新增 `com.luna.music.car`（**汽水音乐车机版**）：
      * 它也是三方在线播放器，**不进白名单原车就不会把方向盘方控交给我们** ——
      * 与 QQ 音乐车机版同一条红线（只抢三方在线播放器的播放权，
-     * 原车收音机 / USB / 蓝牙一律不碰）。
+     * 原车收音机 / USB / 系统多媒体一律不碰；蓝牙音乐只转报、不抢 owner，
+     * 见 [isBluetoothSource]）。
      *
      * 顺序固定，便于日志与单测断言。
+     *
+     * 注意：蓝牙音乐**不在这个列表里**（它没有固定包名，也不该被当成三方播放器），
+     * 但同样可以桥接 —— 见 [isBluetoothSource] / [isBridgeable]。
      */
     private val ELIGIBLE_PACKAGES = listOf(
         "com.netease.cloudmusic.iot",
@@ -46,11 +54,60 @@ object MediaBridgePolicy {
     /** 允许接管的包名（只读视图）。 */
     fun eligiblePackages(): List<String> = ELIGIBLE_PACKAGES
 
-    /** 这个包能不能注册给原车（白名单精确匹配，不用 `contains`：避免误伤别的应用）。 */
+    /**
+     * 已知的系统蓝牙音乐包名（各家 ROM 叫法不同，剩下的靠 [isBluetoothSource] 的特征匹配）。
+     */
+    private val BLUETOOTH_PACKAGES = listOf(
+        "com.android.bluetooth",
+        "com.ecarx.btmusic",
+        "com.ecarx.bluetooth",
+    )
+
+    /**
+     * 这个包能不能注册给原车（白名单精确匹配，不用 `contains`：避免误伤别的应用）。
+     *
+     * 只管**三方在线播放器**；蓝牙音乐走 [isBluetoothSource]，
+     * 「能不能桥接」的判断统一用 [isBridgeable]。
+     */
     fun isEligible(pkg: String?): Boolean {
         val p = pkg?.trim().orEmpty()
         return p.isNotEmpty() && ELIGIBLE_PACKAGES.contains(p)
     }
+
+    /**
+     * 系统蓝牙音乐的会话包名特征（A2DP / AVRCP）。
+     *
+     * ## 为什么要单独认它
+     *
+     * 车机上的「蓝牙音乐」不是某个三方 App，而是系统蓝牙栈里的 A2DP 会话：
+     * 手机连上车机、手机放歌，车机这边只拿到一条**系统会话**。它的包名随 ROM 不同
+     * （`com.android.bluetooth`、`com.ecarx.btmusic` 一类），没有固定白名单可枚举，
+     * 所以按特征匹配 —— 与 [MusicModel.isLyricTitleSource]、[MediaSources.labelForPackage]
+     * 识别蓝牙的口径保持一致。
+     *
+     * 为什么它可以被桥接：车机上它**没有**自己的 MediaCenter 客户端，
+     * 原车仪表既拿不到它的歌名、方控也落不到它身上；桌面是唯一在读它会话的地方。
+     * 我们不声明蓝牙 sourceType（只声明 [ONLINE_SOURCE_TYPE]），只是替它把状态转报上去。
+     */
+    fun isBluetoothSource(pkg: String?): Boolean {
+        val p = pkg?.trim()?.lowercase().orEmpty()
+        if (p.isEmpty()) return false
+        return BLUETOOTH_PACKAGES.contains(p) ||
+            p.contains("bluetooth") ||
+            p.contains("btmusic") ||
+            p.contains(".bt.") ||
+            p.contains("a2dp") ||
+            p.contains("avrcp")
+    }
+
+    /**
+     * 这个包的歌名 / 播放态能不能**转报**给原车仪表（[isEligible] 的超集）。
+     *
+     * 目前 = 三方在线播放器 + 系统蓝牙音乐。放开蓝牙是因为原车没有蓝牙音乐的
+     * MediaCenter owner（见 [isBluetoothSource]）；**收音机 / USB / 系统多媒体仍然不碰**，
+     * 它们有自己的 owner，抢过来只会让原车功能失效。
+     */
+    fun isBridgeable(pkg: String?): Boolean = isEligible(pkg) || isBluetoothSource(pkg)
 
     /**
      * 要不要向原车「抢占播放权」（`requestPlay` + `updateCurrentSourceType`）。
@@ -156,7 +213,7 @@ object MediaBridgePolicy {
      * （`qqmusiccar://?action=20&m0=N`），**根本不需要先知道歌名**。
      *
      * 抢播放权（`requestPlay` + `updateCurrentSourceType`）**仍然要求样本**，
-     * 原车的收音机 / USB / 蓝牙一律不碰（见本文件顶部的红线）。
+     * 原车的收音机 / USB / 多媒体一律不碰；蓝牙音乐由我们转报（见 [isBridgeable]）。
      */
     fun shouldRegister(
         running: Boolean,
@@ -185,11 +242,11 @@ object MediaBridgePolicy {
     /**
      * 这个方控目标**能不能**接我们的命令（第128轮，纯逻辑，可单测）。
      *
-     * 只认白名单里的三方在线播放器 —— 原车收音机 / USB / 蓝牙不碰
-     * （本文件顶部的红线）。目标为空也不认（没有目标就发不出去，
-     * 总比发给原车音源强）。
+     * 只认能桥接的来源（[isBridgeable]：三方在线播放器 + 系统蓝牙音乐）——
+     * 原车收音机 / USB / 系统多媒体不碰，目标为空也不认
+     * （没有目标就发不出去，总比发给原车音源强）。
      */
-    fun acceptsControl(target: String?): Boolean = isEligible(target)
+    fun acceptsControl(target: String?): Boolean = isBridgeable(target)
 
     // ---------------------------------------------------------------- 第135轮：主动 claim
 
@@ -241,7 +298,7 @@ object MediaBridgePolicy {
      * | 条件 | 为什么 |
      * | --- | --- |
      * | 已注册到原车 | 没注册就没有令牌，claim 无从谈起 |
-     * | 目标在白名单（三方在线播放器） | **红线**：原车收音机 / USB / 蓝牙一律不碰 |
+     * | 目标能桥接（三方在线播放器 / 系统蓝牙音乐） | **红线**：原车收音机 / USB / 系统多媒体一律不碰 |
      * | 目标不是车机自带音源在放 | 对标 App 的 `SessionBridge.pushToMediaCenter` 遇到 `isNativeSystemMediaSource(pkg)` 直接 skip —— 它那么谨慎，我们照做，别去打断用户正在听的电台 |
      * | 还没 claim 过这个目标 | 只 claim 一次，不跟用户在车机里手动切源来回打架 |
      */
@@ -259,19 +316,26 @@ object MediaBridgePolicy {
     private const val MEDIA_CENTER_PACKAGE = "ecarx.xsf.mediacenter"
 
     /**
-     * 是否属于**车机自带音源**（爱趣听 `com.tencent.wecarflow`、多媒体 `com.ecarx.multimedia`、
-     * 蓝牙、收音机等非三方白名单包，排除 `ecarx.xsf.mediacenter` 自身壳会话）。
+     * 是否属于**车机自带音源**（系统多媒体 / 收音机 / 车机自带播放器这类非三方白名单包，
+     * 排除 `ecarx.xsf.mediacenter` 自身壳会话与系统蓝牙音乐）。
+     *
+     * **蓝牙音乐是刻意的例外**（本次修复）：车机上它没有自己的 MediaCenter 客户端，
+     * 仪表/方控本来就收不到它；把它算成「车机自带音源」会让桥一看到手机连上就
+     * `unregister` 让出方控 —— 用户看到的就是「蓝牙音乐在桌面能放，仪表不显示、切歌没反应」。
+     * 现在蓝牙由我们自己转报（[isBridgeable]），仍然不碰收音机 / USB / 系统多媒体。
      */
     fun isNativeSource(pkg: String?): Boolean {
         val p = pkg?.trim().orEmpty()
         if (p.isEmpty() || p == MEDIA_CENTER_PACKAGE) return false
+        if (isBluetoothSource(p)) return false
         return !isEligible(p)
     }
 
     /**
      * 系统里有没有**车机自带音源**（爱趣听一类）正在放（第135轮，纯逻辑，可单测）。
      *
-     * 判据：有一个会话处于播放中，而它的包名**不在**三方在线播放器白名单里。
+     * 判据：有一个会话处于播放中，而它的包名**不在**三方在线播放器白名单里
+     * （系统蓝牙音乐除外 —— 它由我们转报，见 [isBluetoothSource]）。
      *
      * 依据：对标 App 的 `SessionBridge.pushToMediaCenter` 遇到
      * `isNativeSystemMediaSource(pkg)` 直接 skip —— **车机自带音源在放的时候不 claim**。
@@ -291,9 +355,12 @@ object MediaBridgePolicy {
      * - 只有调用 `unregister(token)`，原车才会把 `mCurrentMusicClient` 恢复为默认客户端（爱趣听）并恢复栈顶包名。
      *
      * 任一条件成立即应让出：
-     * 1. 有车机自带音源正在出声（[playingPackages] 含非白名单包）；
-     * 2. 当前桌面绑定的会话就是车机自带音源（例如爱趣听正在播或刚暂停）；
-     * 3. 用户显式锁定了车机自带音源（例如选了「多媒体」→ `com.tencent.wecarflow`）。
+     * 1. 有车机自带音源正在出声（[playingPackages] 含非白名单包，系统蓝牙音乐除外）；
+     * 2. 当前桌面绑定的会话就是车机自带音源（例如车机自带播放器正在播或刚暂停）；
+     * 3. 用户显式锁定了车机自带音源（例如选了「多媒体」）。
+     *
+     * 蓝牙音乐三条都不算 —— 它由我们转报，让出反而会让仪表彻底没有它
+     * （原车没有它的 MediaCenter 客户端）。
      */
     fun shouldYieldToNative(
         playingPackages: Collection<String>,
@@ -302,6 +369,18 @@ object MediaBridgePolicy {
     ): Boolean = hasNativeSourcePlaying(playingPackages) ||
         isNativeSource(activeSessionPkg) ||
         isNativeSource(lockedPkg)
+
+    /**
+     * 原车焦点被**别的来源**拿走了没有（`onMediaCenterFocusChanged` 用）。
+     *
+     * 与 [isNativeSource] 的差别：这里**蓝牙也算「别人」**。
+     * 蓝牙音乐平时不走 MediaCenter（所以我们替它转报，见 [isBridgeable]），
+     * 但个别 ROM 自带蓝牙客户端、会以 owner 身份抢焦点 —— 那时我们既已不是 owner，
+     * 就必须注销让位（[isNativeSource] 为蓝牙留的例外只用来判断「要不要主动让出」，
+     * 不能用来判断「焦点还在不在我们手里」）。
+     */
+    fun isForeignFocusOwner(pkg: String?): Boolean =
+        isNativeSource(pkg) || isBluetoothSource(pkg)
 
     /**
      * 设置页诊断要展示的字段名（顺序即展示顺序）。
