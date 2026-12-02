@@ -34,7 +34,8 @@ import java.net.URL
  * ## 和「在线更新」的关系
  *
  * 两者共用同一套基础设施：同一个 R2 bucket、同一个公开自定义域、同一套
- * 「下载 → 校验长度和 SHA-256 → 安装」链路（见 [AppUpdate.install]）。
+ * 「下载 → 校验长度和 SHA-256 → 安装」链路（下载与校验见 [AppUpdate.download]，
+ * 安装见 [AppUpdate.installExternal] —— 装的是别人的包，不走自更新那道包名判断）。
  * 区别只在于**清单和语义**：
  *
  * | | 在线更新 | 云端应用库 |
@@ -144,9 +145,19 @@ object ApkStore {
     /**
      * 安装下载好的 APK。
      *
-     * 直接复用「在线更新」的安装链路（[AppUpdate.install]）：
+     * 复用「在线更新」的**安装链路**（[AppUpdate.installExternal]）：
      * system 变体有 `INSTALL_PACKAGES` → 静默装；普通安装包没这个权限 →
-     * 退到系统安装器。两条路都试过了，没必要再写一份。
+     * 退到系统安装器。这条链路里「先静默、再转安装器」的细节没必要再写一份。
+     *
+     * ## 为什么不是 [AppUpdate.install]
+     *
+     * 那个入口是给**自更新**用的，里面有一道「包名必须是 CarDesk 自己」的判断。
+     * 云端应用装的是导航、音乐这类**别的 App**，包名当然不是 CarDesk ——
+     * 走那条路会在下载 100%、长度和 SHA-256 全对之后被拦下，
+     * 弹窗报「安装包签名或包名校验失败」，看起来像下载坏了，其实是装错了门。
+     * [AppUpdate.installExternal] 只去掉这道**业务**判断，
+     * 「文件是否是个能解析的 APK」仍然会查。
      */
-    fun install(context: Context, apk: File): AppUpdate.InstallResult = AppUpdate.install(context, apk)
+    fun install(context: Context, apk: File): AppUpdate.InstallResult =
+        AppUpdate.installExternal(context, apk)
 }

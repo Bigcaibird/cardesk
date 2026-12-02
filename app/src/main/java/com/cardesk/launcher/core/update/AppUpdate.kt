@@ -346,27 +346,63 @@ object AppUpdate {
     // ------------------------------------------------------------------ 安装
 
     /**
-     * 安装下载好的 APK。
+     * 安装**本项目的更新包**。
      *
      * 先走**静默安装**（system 变体有 `INSTALL_PACKAGES`，装完直接生效）；
      * 静默不行就退到**系统安装器**（普通安装包唯一能走的路）。
+     *
+     * 这条路**只装 CarDesk 自己**：清单是外部数据，被它带偏就会拿别的包
+     * 去覆盖本应用，所以这里强制「包名必须是本机包名」。
+     * 装**别人**的包请用 [installExternal] —— 云端应用库走那条。
      *
      * @param allowDowngrade 允许装版本号更小的包。只在**跨更新通道切换**时为 true：
      *   两条通道各自递增版本号，切到另一条时目标包的 versionCode 可能更小，
      *   系统默认会以 `INSTALL_FAILED_VERSION_DOWNGRADE` 拒装。
      */
-    fun install(context: Context, apk: File, allowDowngrade: Boolean = false): InstallResult {
-        val archivePkg = runCatching {
-            context.packageManager.getPackageArchiveInfo(apk.absolutePath, 0)?.packageName
-        }.getOrNull()
-        if (archivePkg != context.packageName) {
+    fun install(context: Context, apk: File, allowDowngrade: Boolean = false): InstallResult =
+        install(context, apk, allowDowngrade, requireOwnPackage = true)
+
+    /**
+     * 安装**任意一个 APK**（云端应用库用）。
+     *
+     * 与 [install] 的唯一区别：**不做「包名必须是本机包名」这道判断**。
+     *
+     * ## 为什么必须分开
+     *
+     * 云端应用装的是导航、音乐这类**别的 App**，包名当然不是 CarDesk。
+     * 早先 [com.cardesk.launcher.core.apkstore.ApkStore] 图省事直接复用了
+     * [install]，这道为「自更新」加上的包名判断就被一起继承了 ——
+     * 结果是下载 100%、长度和 SHA-256 全对，却在安装这一步被拦下，
+     * 弹窗统一报「安装包签名或包名校验失败」：看着像下载坏了，其实是装错门。
+     *
+     * 通用链路该管的是「怎么装」（静默 → 系统安装器），
+     * 「这个包该不该装」是业务判断，留在各自的调用方。
+     *
+     * 仍然保留一道**文件本身**的检查：解不出包名说明不是有效 APK（残包 / 下成了网页），
+     * 这种情况直接给「无法解析」，不要拿它去试装。
+     */
+    fun installExternal(context: Context, apk: File, allowDowngrade: Boolean = false): InstallResult =
+        install(context, apk, allowDowngrade, requireOwnPackage = false)
+
+    private fun install(
+        context: Context,
+        apk: File,
+        allowDowngrade: Boolean,
+        requireOwnPackage: Boolean,
+    ): InstallResult {
+        val archivePkg = readArchivePackage(context, apk)
+        val rejection = archiveRejection(archivePkg, context.packageName, requireOwnPackage)
+        if (rejection != null) {
             Logx.w(
                 LogTags.SETTING,
-                "更新安装拦截：包名不匹配",
+                if (requireOwnPackage) "更新安装拦截" else "安装拦截",
+                "reason" to rejection,
+                "ownPackage" to requireOwnPackage,
                 "expected" to context.packageName,
                 "actual" to (archivePkg ?: "<invalid>"),
+                "path" to apk.absolutePath,
             )
-            return InstallResult.Fail("安装包签名或包名校验失败")
+            return InstallResult.Fail(rejection)
         }
         if (SystemOps.installApk(context, apk, allowDowngrade)) return InstallResult.Silent
         // —— 回退：把 APK 放进公共目录，再叫系统安装器 ——
@@ -383,6 +419,39 @@ object AppUpdate {
             }
         }
     }
+
+    /**
+     * 装之前先看包名：返回 `null` = 放行，否则返回**给人看的失败原因**。
+     *
+     * 两条规则分开写，因为它们防的不是同一件事：
+     *
+     * - **解不出包名**（残包 / 下成了网页 / 根本不是一个 APK）—— 谁装都一样，
+     *   拿去试装只会得到系统一句含糊的失败，不如在这里说清楚；
+     * - **包名不是本机包名** —— 只对「自更新」成立：更新清单是外部数据，
+     *   被它带偏去覆盖别的应用就麻烦大了。云端应用库装的是别人家的包，
+     *   这一条必须**关掉**，否则每个云端应用都会被判「校验失败」。
+     *
+     * 抽成纯函数是为了单测能直接覆盖这两种情形（不需要真 APK、不需要 PackageManager）。
+     */
+    internal fun archiveRejection(
+        archivePkg: String?,
+        ownPkg: String,
+        requireOwnPackage: Boolean,
+    ): String? = when {
+        archivePkg.isNullOrBlank() -> "安装包无法解析（文件不完整或不是 APK）"
+        requireOwnPackage && archivePkg != ownPkg -> "安装包签名或包名校验失败"
+        else -> null
+    }
+
+    /**
+     * 从 APK 里读出包名（读不出来 = null）。
+     *
+     * 解包信息由系统解析，**不会**执行包里的任何代码 —— 这里只是拿它来判断
+     * 「这份文件到底是不是一个能装的 APK」，不是签名校验。
+     */
+    private fun readArchivePackage(context: Context, apk: File): String? = runCatching {
+        context.packageManager.getPackageArchiveInfo(apk.absolutePath, 0)?.packageName
+    }.getOrNull()
 
     /** 已发布到公共目录的文件。 */
     private data class Published(val uri: android.net.Uri?, val location: String)
