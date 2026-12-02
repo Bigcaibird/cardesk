@@ -225,14 +225,18 @@ class MediaBridgePolicyTest {
     }
 
     @Test
-    fun acceptsControl_onlyThirdPartyOnlinePlayers() {
-        // 红线不变：方控**只**能发给三方在线播放器，
-        // 原车收音机 / USB / 蓝牙一律不碰。
+    fun acceptsControl_thirdPartyPlayersAndSystemBluetooth() {
+        // 方控能发给：三方在线播放器（音频） + 系统蓝牙音乐（音频），
+        // 后者在车机上没有自己的 MediaCenter 客户端 —— 仪表和方控本来就收不到它，
+        // 由桥转报（见 MediaBridgePolicy.isBridgeable）。
+        // 原车收音机 / USB / 系统多媒体仍然不碰。
         assertTrue(MediaBridgePolicy.acceptsControl("com.tencent.qqmusiccar"))
         assertTrue(MediaBridgePolicy.acceptsControl("com.netease.cloudmusic.iot"))
         assertTrue(MediaBridgePolicy.acceptsControl("com.luna.music.car"))
-        assertFalse(MediaBridgePolicy.acceptsControl("com.android.bluetooth"))
+        assertTrue(MediaBridgePolicy.acceptsControl("com.android.bluetooth"))
         assertFalse(MediaBridgePolicy.acceptsControl("com.tencent.wecarflow"))
+        assertFalse(MediaBridgePolicy.acceptsControl("com.ecarx.radio"))
+        assertFalse(MediaBridgePolicy.acceptsControl("com.ecarx.multimedia"))
         assertFalse(MediaBridgePolicy.acceptsControl(null))
         assertFalse(MediaBridgePolicy.acceptsControl(""))
     }
@@ -266,12 +270,12 @@ class MediaBridgePolicyTest {
     }
 
     @Test
-    fun shouldClaim_noForRadioUsbBtAndNativeAudio() {
-        // 红线：原车收音机 / USB / 蓝牙 / 爱趣听，一概不碰。
+    fun shouldClaim_noForRadioUsbAndNativeAudio() {
+        // 红线：原车收音机 / USB / 系统多媒体 / 车机自带播放器，一概不碰。
         for (pkg in listOf(
-            "com.android.bluetooth",
             "com.tencent.wecarflow",
             "com.ecarx.media",
+            "com.ecarx.radio",
             "",
         )) {
             assertFalse(
@@ -289,6 +293,29 @@ class MediaBridgePolicyTest {
                 registered = true,
                 target = null,
                 claimedTarget = null,
+                nativeSourcePlaying = false,
+            )
+        )
+    }
+
+    @Test
+    fun shouldClaim_yesForSystemBluetooth() {
+        // 蓝牙音乐在车机上没有自己的 MediaCenter 客户端：不 claim 就永远没有
+        // 「当前音源 = 蓝牙」这回事，仪表看不到歌名、方控也落不到它身上。
+        assertTrue(
+            MediaBridgePolicy.shouldClaim(
+                registered = true,
+                target = "com.android.bluetooth",
+                claimedTarget = null,
+                nativeSourcePlaying = false,
+            )
+        )
+        // 已经为蓝牙 claim 过 → 不重复 claim（不跟用户在车机里手动切源打架）
+        assertFalse(
+            MediaBridgePolicy.shouldClaim(
+                registered = true,
+                target = "com.android.bluetooth",
+                claimedTarget = "com.android.bluetooth",
                 nativeSourcePlaying = false,
             )
         )
@@ -341,6 +368,19 @@ class MediaBridgePolicyTest {
         )
         assertTrue(
             MediaBridgePolicy.hasNativeSourcePlaying(
+                listOf("com.tencent.wecarflow", "com.ecarx.multimedia"),
+            )
+        )
+        // 系统蓝牙音乐**不算**「车机自带音源」：它由桥转报，
+        // 一接上手机就让出方控的话，仪表永远看不到蓝牙歌名、方控也永远落不到它身上。
+        assertFalse(
+            MediaBridgePolicy.hasNativeSourcePlaying(
+                listOf("com.android.bluetooth"),
+            )
+        )
+        // 蓝牙和三方同时存在也不算 —— 蓝牙不是让出的理由
+        assertFalse(
+            MediaBridgePolicy.hasNativeSourcePlaying(
                 listOf("com.tencent.qqmusiccar", "com.android.bluetooth"),
             )
         )
@@ -358,10 +398,12 @@ class MediaBridgePolicyTest {
     }
 
     @Test
-    fun isNativeSource_identifiesAiqutingAndNativePlayersExcludingMediaCenterShell() {
+    fun isNativeSource_identifiesNativePlayersExcludingMediaCenterShellAndBluetooth() {
         assertTrue(MediaBridgePolicy.isNativeSource("com.tencent.wecarflow"))
         assertTrue(MediaBridgePolicy.isNativeSource("com.ecarx.multimedia"))
-        assertTrue(MediaBridgePolicy.isNativeSource("com.android.bluetooth"))
+        // 蓝牙音乐由桥转报（它不是原车自带音源，也不该触发让出）
+        assertFalse(MediaBridgePolicy.isNativeSource("com.android.bluetooth"))
+        assertFalse(MediaBridgePolicy.isNativeSource("com.ecarx.btmusic"))
         assertFalse(MediaBridgePolicy.isNativeSource("ecarx.xsf.mediacenter"))
         assertFalse(MediaBridgePolicy.isNativeSource("com.tencent.qqmusiccar"))
         assertFalse(MediaBridgePolicy.isNativeSource("com.netease.cloudmusic.iot"))
@@ -424,6 +466,29 @@ class MediaBridgePolicyTest {
                 lockedPkg = "com.netease.cloudmusic.iot",
             ),
         )
+        // 系统蓝牙音乐在放 / 是当前绑定会话 / 被用户选为来源 → 都不让出（它由桥转报）
+        assertFalse(
+            MediaBridgePolicy.shouldYieldToNative(
+                playingPackages = listOf("com.android.bluetooth"),
+                activeSessionPkg = null,
+                lockedPkg = "",
+            ),
+        )
+        assertFalse(
+            MediaBridgePolicy.shouldYieldToNative(
+                playingPackages = listOf("com.android.bluetooth"),
+                activeSessionPkg = "com.android.bluetooth",
+                lockedPkg = "com.android.bluetooth",
+            ),
+        )
+        // 蓝牙和车机自带音源同时在放 → 仍然让出（别打断用户正在听的电台）
+        assertTrue(
+            MediaBridgePolicy.shouldYieldToNative(
+                playingPackages = listOf("com.android.bluetooth", "com.tencent.wecarflow"),
+                activeSessionPkg = "com.android.bluetooth",
+                lockedPkg = "com.android.bluetooth",
+            ),
+        )
     }
 
     @Test
@@ -434,5 +499,183 @@ class MediaBridgePolicyTest {
         assertTrue(keys.contains("nativeSourcePlaying"))
         assertEquals("已接管的播放入口", MediaBridgePolicy.labelFor("claimTarget"))
         assertEquals("车机自带音源正在放", MediaBridgePolicy.labelFor("nativeSourcePlaying"))
+    }
+
+    // ------------------------------------------------------------ 系统蓝牙音乐（本次修复）
+
+    @Test
+    fun isBluetoothSource_recognizesSystemA2dpSessions() {
+        // 各家 ROM 的蓝牙包名不同，按特征认（与桌面识别蓝牙来源的口径一致）
+        assertTrue(MediaBridgePolicy.isBluetoothSource("com.android.bluetooth"))
+        assertTrue(MediaBridgePolicy.isBluetoothSource("  com.android.bluetooth  "))
+        assertTrue(MediaBridgePolicy.isBluetoothSource("com.ecarx.btmusic"))
+        assertTrue(MediaBridgePolicy.isBluetoothSource("com.ecarx.bluetooth"))
+        assertTrue(MediaBridgePolicy.isBluetoothSource("com.example.a2dp"))
+        assertTrue(MediaBridgePolicy.isBluetoothSource("com.example.avrcp"))
+        // 不能误伤别的来源
+        assertFalse(MediaBridgePolicy.isBluetoothSource("com.tencent.wecarflow"))
+        assertFalse(MediaBridgePolicy.isBluetoothSource("com.ecarx.multimedia"))
+        assertFalse(MediaBridgePolicy.isBluetoothSource("com.ecarx.radio"))
+        assertFalse(MediaBridgePolicy.isBluetoothSource("com.cardesk.launcher"))
+        assertFalse(MediaBridgePolicy.isBluetoothSource(""))
+        assertFalse(MediaBridgePolicy.isBluetoothSource(null))
+    }
+
+    @Test
+    fun isBridgeable_coversPlayersAndBluetoothButNotNativeOwners() {
+        // 能桥接 = 三方在线播放器 + 系统蓝牙音乐
+        assertTrue(MediaBridgePolicy.isBridgeable("com.tencent.qqmusiccar"))
+        assertTrue(MediaBridgePolicy.isBridgeable("com.android.bluetooth"))
+        // 蓝牙**不在**注册白名单里：它不该被当成三方播放器（也不该被 launch 到设置页）
+        assertFalse(MediaBridgePolicy.isEligible("com.android.bluetooth"))
+        // 有自己的 owner 的音源仍然不桥接
+        assertFalse(MediaBridgePolicy.isBridgeable("com.ecarx.radio"))
+        assertFalse(MediaBridgePolicy.isBridgeable("com.ecarx.multimedia"))
+        assertFalse(MediaBridgePolicy.isBridgeable("com.tencent.wecarflow"))
+        assertFalse(MediaBridgePolicy.isBridgeable(""))
+        assertFalse(MediaBridgePolicy.isBridgeable(null))
+    }
+
+    @Test
+    fun bluetooth_playbackStateIsReportedToCluster() {
+        // 仪表上的播放/暂停图标来自 updateMusicPlaybackState：
+        // 1 = 播放中，0 = 非播放（原车协议不是布尔）。
+        assertEquals(1, MediaBridgePolicy.wirePlayback(true))
+        assertEquals(0, MediaBridgePolicy.wirePlayback(false))
+        // 手机上暂停（只有播放态变化）→ 不抢播放权，但状态要上报 0
+        assertFalse(
+            MediaBridgePolicy.shouldAcquire(
+                playing = false,
+                stateChanged = true,
+                sourceChanged = false,
+            )
+        )
+        // 手机开始放 / 换了一首歌（会话换来源）→ 抢一次，原车才知道当前音源是桥
+        assertTrue(
+            MediaBridgePolicy.shouldAcquire(
+                playing = true,
+                stateChanged = true,
+                sourceChanged = false,
+            )
+        )
+        assertTrue(
+            MediaBridgePolicy.shouldAcquire(
+                playing = true,
+                stateChanged = true,
+                sourceChanged = true,
+            )
+        )
+    }
+
+    @Test
+    fun bluetooth_registerAndClaimSurviveWhilePhonePlays() {
+        // 蓝牙在放时 `nativeSourcePlaying()` 必须为 false，否则桥一接上手机就
+        // `unregister` 让出方控 —— 这正是线上「桌面能放、仪表不显示、切歌没反应」的根因。
+        val native = MediaBridgePolicy.hasNativeSourcePlaying(listOf("com.android.bluetooth"))
+        assertFalse(native)
+        assertTrue(
+            MediaBridgePolicy.shouldRegister(
+                running = true,
+                apiReady = true,
+                registered = false,
+                nativeSourcePlaying = native,
+            )
+        )
+        assertTrue(
+            MediaBridgePolicy.shouldClaim(
+                registered = true,
+                target = "com.android.bluetooth",
+                claimedTarget = null,
+                nativeSourcePlaying = native,
+            )
+        )
+        // 手机暂停（会话仍在、没有出声）→ 注册保持、不注销
+        assertTrue(
+            MediaBridgePolicy.shouldRegister(
+                running = true,
+                apiReady = true,
+                registered = false,
+                nativeSourcePlaying = MediaBridgePolicy.hasNativeSourcePlaying(
+                    listOf("com.android.bluetooth"),
+                ),
+            )
+        )
+    }
+
+    @Test
+    fun bluetooth_nextPreviousRoutesToBluetoothPackage() {
+        // 仪表/方向盘按键会带着「当前样本来源」过来；蓝牙在放时目标必须是蓝牙包，
+        // 否则按键会在 acceptsControl 那一步被丢掉。
+        assertEquals(
+            "com.android.bluetooth",
+            MediaBridgePolicy.controlTargetFor("com.android.bluetooth", "com.tencent.qqmusiccar"),
+        )
+        assertTrue(MediaBridgePolicy.acceptsControl("com.android.bluetooth"))
+        // 手机暂停后样本来源仍在 → 目标仍在蓝牙上（暂停时按下一曲要能唤醒它）
+        assertEquals(
+            "com.android.bluetooth",
+            MediaBridgePolicy.controlTargetFor("com.android.bluetooth", ""),
+        )
+        // 其它 ROM 的蓝牙包名同样能收方控
+        assertTrue(MediaBridgePolicy.acceptsControl("com.ecarx.btmusic"))
+        assertEquals(
+            "com.ecarx.btmusic",
+            MediaBridgePolicy.controlTargetFor("com.ecarx.btmusic", null),
+        )
+    }
+
+    @Test
+    fun bluetoothAndOnlineApp_switchClaimTargetBothWays() {
+        // 蓝牙在放 → 接管蓝牙
+        assertTrue(
+            MediaBridgePolicy.shouldClaim(
+                registered = true,
+                target = "com.android.bluetooth",
+                claimedTarget = null,
+                nativeSourcePlaying = false,
+            )
+        )
+        // 手机停掉蓝牙、车机上开三方播放器 → 目标变了，允许再 claim 一次
+        assertTrue(
+            MediaBridgePolicy.shouldClaim(
+                registered = true,
+                target = "com.netease.cloudmusic.iot",
+                claimedTarget = "com.android.bluetooth",
+                nativeSourcePlaying = false,
+            )
+        )
+        // 反向：从三方播回蓝牙（手机又连上放歌）→ 同样允许
+        assertTrue(
+            MediaBridgePolicy.shouldClaim(
+                registered = true,
+                target = "com.android.bluetooth",
+                claimedTarget = "com.netease.cloudmusic.iot",
+                nativeSourcePlaying = false,
+            )
+        )
+        // 切到蓝牙期间，蓝牙不算「车机自带音源在放」→ 不拦注册、不触发让出
+        assertFalse(
+            MediaBridgePolicy.shouldYieldToNative(
+                playingPackages = listOf("com.android.bluetooth"),
+                activeSessionPkg = "com.android.bluetooth",
+                lockedPkg = "",
+            )
+        )
+    }
+
+    @Test
+    fun bluetoothFocusOwnerReleasesButStillNotNativeSource() {
+        // 蓝牙「在放」时我们不让出（否则仪表永远没有它）……
+        assertFalse(MediaBridgePolicy.isNativeSource("com.android.bluetooth"))
+        // ……但原车焦点要是真被蓝牙客户端抢走了，我们已不是 owner，必须注销让位。
+        assertTrue(MediaBridgePolicy.isForeignFocusOwner("com.android.bluetooth"))
+        assertTrue(MediaBridgePolicy.isForeignFocusOwner("com.ecarx.btmusic"))
+        // 爱趣听 / 系统多媒体照旧算「别人」；三方播放器与空值不算。
+        assertTrue(MediaBridgePolicy.isForeignFocusOwner("com.tencent.wecarflow"))
+        assertTrue(MediaBridgePolicy.isForeignFocusOwner("com.ecarx.multimedia"))
+        assertFalse(MediaBridgePolicy.isForeignFocusOwner("com.netease.cloudmusic.iot"))
+        assertFalse(MediaBridgePolicy.isForeignFocusOwner("ecarx.xsf.mediacenter"))
+        assertFalse(MediaBridgePolicy.isForeignFocusOwner(""))
+        assertFalse(MediaBridgePolicy.isForeignFocusOwner(null))
     }
 }

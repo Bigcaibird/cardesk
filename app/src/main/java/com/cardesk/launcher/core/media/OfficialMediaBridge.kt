@@ -43,8 +43,10 @@ import java.util.concurrent.Executors
  *
  * ## 三条硬约束（都是真机/ANR 教训）
  *
- * 1. **只能接管三方在线播放器**（[MediaBridgePolicy.isEligible]）。
- *    原车收音机 / USB / 蓝牙有它们自己的 owner，我们不碰 —— UNI 注释：
+ * 1. **只接管能桥接的来源**（[MediaBridgePolicy.isBridgeable]）：
+ *    三方在线播放器，以及**系统蓝牙音乐** —— 后者在车机上没有独立的 MediaCenter
+ *    客户端，仪表和方控本来就收不到它，所以由我们转报成在线音乐源（只声明在线类型）。
+ *    原车收音机 / USB / 系统多媒体有它们自己的 owner，我们不碰 —— UNI 注释：
  *    "Never pose as the original radio/BT/USB owner"。
  * 2. **Binder 调用一律走单线程 worker**（[worker]）。
  *    `registerMusic` / `updateMusicPlaybackState` 这些是同步 Binder 调用，在主线程上调过
@@ -536,10 +538,11 @@ object OfficialMediaBridge {
         pendingArtwork = null
         val (key, bitmap) = pending
         val ctx = context ?: return
-        // 只给**我们接管**的来源写封面文件（别的 App 的歌跟我们没关系，
-        // 也不该在我们的磁盘上留下它们的图）。
+        // 只给**我们接管/转报**的来源写封面文件（别的 App 的歌跟我们没关系，
+        // 也不该在我们的磁盘上留下它们的图）。蓝牙音乐的封面也走这里 ——
+        // 手机侧通过 AVRCP 传来的图同样只有仪表用得上。
         val pkg = key.substringBefore('|')
-        if (!MediaBridgePolicy.isEligible(pkg)) return
+        if (!MediaBridgePolicy.isBridgeable(pkg)) return
         val uri = ArtworkStore.put(ctx, key, bitmap)
         if (uri.isEmpty()) return
         val prev = artworkCache[key]
@@ -872,7 +875,8 @@ object OfficialMediaBridge {
      *
      * ## 什么时候**不**claim
      *
-     * - 目标不在白名单（爱趣听 / 收音机 / USB / 蓝牙）→ 红线，绝不碰；
+     * - 目标不能桥接（空 / 收音机 / USB / 系统多媒体）→ 红线，绝不碰；
+     *   系统蓝牙音乐是例外（我们替它转报，见 [MediaBridgePolicy.isBridgeable]）；
      * - 车机自带音源正在放 → 对标 App 也是 skip 的，别打断用户正在听的电台；
      * - 这个目标已经 claim 过 → 只 claim 一次，不跟用户手动切源打架。
      */
@@ -1045,7 +1049,7 @@ object OfficialMediaBridge {
                     Logx.i(LogTags.MEDIA, "OEM 媒体桥：焦点被其他音源接管", "owner" to owner)
                     claimTarget = ""
                     playClaimed = false
-                    if (MediaBridgePolicy.isNativeSource(owner)) {
+                    if (MediaBridgePolicy.isForeignFocusOwner(owner)) {
                         worker.execute {
                             if (running && registered) {
                                 Logx.i(LogTags.MEDIA, "OEM 媒体桥：原车自带音源接管焦点，主动注销让出方控", "owner" to owner)
@@ -1126,10 +1130,11 @@ object OfficialMediaBridge {
         // 有歌名时用歌名的来源；没有歌名时用「用户选的媒体源」当兜底目标。
         val source = MediaBridgePolicy.controlTargetFor(sample.source, controlTarget)
         if (!MediaBridgePolicy.acceptsControl(source)) {
-            // 目标不在白名单（空 / 收音机 / USB / 蓝牙）→ 不发，
+            // 目标不能桥接（空 / 收音机 / USB / 系统多媒体）→ 不发，
             // 宁可不动也不碰原车音源（本文件顶部的红线）。
+            // 蓝牙音乐能桥接（见 [MediaBridgePolicy.isBridgeable]），按键会转给它。
             Logx.i(
-                LogTags.MEDIA, "OEM 方控回调：没有可用的三方目标，忽略",
+                LogTags.MEDIA, "OEM 方控回调：没有可桥接的目标，忽略",
                 "action" to action, "target" to source,
                 "sampleSource" to sample.source, "controlTarget" to controlTarget,
             )
@@ -1243,8 +1248,11 @@ object OfficialMediaBridge {
     /**
      * 给原车看的**不可变**采样（一次采样 = 一个快照，读到一半不会被改）。
      *
-     * 只接受 [MediaBridgePolicy.isEligible] 的三方在线播放器；其它来源（收音机 / USB /
-     * 蓝牙 / 系统多媒体）一律 [EMPTY] —— 我们不冒充它们的 owner。
+     * 只接受能桥接的来源（[MediaBridgePolicy.isBridgeable]）：三方在线播放器 + 系统蓝牙音乐。
+     * 其它来源（收音机 / USB / 系统多媒体）一律 [EMPTY] —— 我们不冒充它们的 owner。
+     *
+     * 蓝牙音乐也进这里，是因为车机上它没有自己的 MediaCenter 客户端：仪表看不到它，
+     * 方控也落不到它身上；桌面是唯一在读它会话的地方，由我们转报成在线音乐源。
      */
     private data class Sample(
         val available: Boolean,
@@ -1274,7 +1282,10 @@ object OfficialMediaBridge {
                 val ctx = context ?: return EMPTY
                 val c = controller ?: return EMPTY
                 val pkg = c.packageName
-                if (!MediaBridgePolicy.isEligible(pkg)) return EMPTY
+                if (!MediaBridgePolicy.isBridgeable(pkg)) return EMPTY
+                // 蓝牙音乐没有自己的桌面入口：`getLaunchIntentForPackage("com.android.bluetooth")`
+                // 会翻出系统蓝牙设置页，原车点「打开来源」时跳到设置里很怪 —— 只给三方播放器。
+                val launch = if (MediaBridgePolicy.isEligible(pkg)) launchIntentFor(ctx, pkg) else null
                 return runCatching {
                     val meta = c.metadata
                     val state = c.playbackState
@@ -1289,7 +1300,7 @@ object OfficialMediaBridge {
                         album = text(meta, MediaMetadata.METADATA_KEY_ALBUM),
                         position = maxOf(0L, state?.position ?: 0L),
                         duration = maxOf(0L, meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L),
-                        launch = launchIntentFor(ctx, pkg),
+                        launch = launch,
                         // 封面：**与原车同一套口径**从会话 metadata 取（第134轮）
                         artwork = artworkFromMeta(meta),
                         songKey = BridgeArtwork.songKey(pkg, title, artist),
