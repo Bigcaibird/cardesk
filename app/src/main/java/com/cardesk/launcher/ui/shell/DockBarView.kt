@@ -15,6 +15,7 @@ import android.graphics.Typeface
 import android.os.Handler
 import android.os.Looper
 import android.view.MotionEvent
+import android.view.SoundEffectConstants
 import android.view.View
 import com.cardesk.launcher.core.CardStyle
 import com.cardesk.launcher.core.DockOrder
@@ -415,8 +416,6 @@ class DockBarView(context: Context) : View(context) {
         cornerRadius = runCatching { Prefs(context).dockCornerRadius.toFloat() }.getOrDefault(0f)
         dockStyle = runCatching { Prefs(context).dockStyle }.getOrDefault(Prefs.DOCK_STYLE_CLASSIC)
         itemOrder = runCatching { Prefs(context).dockOrder }.getOrDefault(DockOrder.DEFAULT)
-        // 点击音效：挂上窗口就开始预加载（异步 4KB 采样，加载完才有声音）。
-        DockClickSound.load(context)
         live.add(java.lang.ref.WeakReference(this))
         invalidate()
     }
@@ -1666,12 +1665,14 @@ class DockBarView(context: Context) : View(context) {
      * 每一次真正的「点击」都会走到这里 —— 触摸分支（普通键、播放键、媒体卡）在派发完
      * 动作后都会调 `performClick()`，所以点按音效挂这一个点就够了，不用在每个分支里重复。
      *
-     * 用户反馈「Dock 栏按钮点击没有声音」：这些按钮是自绘的（`onDraw` + 命中矩形），
-     * 不是真实 View，系统不会给它们任何点击反馈，音效只能由我们自己放。
+     * 为什么需要手动调 `playSoundEffect`：Dock 按键是自绘命中，未给 DockBarView 绑定
+     * `setOnClickListener`，Android 原生 `View.performClick()` 只有在 `mOnClickListener != null`
+     * 时才会自动调 `playSoundEffect(SoundEffectConstants.CLICK)`。这里直接走与设置页完全一致的
+     * 系统原生点击音效，音色/通道/系统触摸提示音开关全部与原车统一。
      */
     override fun performClick(): Boolean {
         super.performClick()
-        DockClickSound.play(context)
+        playSoundEffect(SoundEffectConstants.CLICK)
         return true
     }
 

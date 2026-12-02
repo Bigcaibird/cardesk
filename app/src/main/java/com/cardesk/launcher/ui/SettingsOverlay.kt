@@ -5311,18 +5311,6 @@ class SettingsOverlay(
 
         quickAppsBody()
 
-        section("按键音效")
-        // 用户反馈「Dock 栏按钮点击没有声音」：音效由 DockBarView 自绘按钮命中后自行播放，
-        // 开关只负责关掉它。打开时立刻放一下，让人当场听见「就是这个声音」。
-        switchRow(
-            "Dock 按键点击音效",
-            prefs.flag(com.cardesk.launcher.ui.shell.DockClickSound.KEY_ENABLED, true),
-        ) { on ->
-            prefs.setFlag(com.cardesk.launcher.ui.shell.DockClickSound.KEY_ENABLED, on)
-            logSetting(com.cardesk.launcher.ui.shell.DockClickSound.KEY_ENABLED, "Dock 按键点击音效", !on, on)
-            if (on) com.cardesk.launcher.ui.shell.DockClickSound.play(context)
-        }
-
         section("外观")
         chipRow(
             "Dock 样式",
