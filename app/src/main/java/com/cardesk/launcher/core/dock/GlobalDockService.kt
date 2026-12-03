@@ -27,6 +27,7 @@ import android.widget.Toast
 import com.cardesk.launcher.MainActivity
 import com.cardesk.launcher.R
 import com.cardesk.launcher.core.DockQuickApps
+import com.cardesk.launcher.core.Glass
 import com.cardesk.launcher.core.HomeForeground
 import com.cardesk.launcher.core.NavSlot
 import com.cardesk.launcher.core.NavSlots
@@ -750,12 +751,7 @@ class GlobalDockService : Service() {
             ensureFullGeometry()
             collapsed = false
             view.visibility = View.VISIBLE
-            val transparentOnHome = homeForeground &&
-                runCatching { prefs.dockStyle == Prefs.DOCK_STYLE_MINIMAL }.getOrDefault(false)
-            applyRootBackground(
-                null,
-                if (transparentOnHome) android.graphics.Color.TRANSPARENT else OPAQUE_BAR_COLOR,
-            )
+            applyVisibleBackdrop()
             activeBarView?.visibility = View.VISIBLE
         } else {
             // 隐藏只改可见性、**不动几何**：此刻窗口可能还是收起态那条 24px 窄条，
@@ -764,6 +760,60 @@ class GlobalDockService : Service() {
             applyRootBackground(null, android.graphics.Color.TRANSPARENT)
             activeBarView?.visibility = View.GONE
         }
+    }
+
+    /**
+     * 可见态的根背景（2.0.16-preview 4377 实车反馈：切页时原车 Dock / 经典 Dock 叠加）。
+     *
+     * ## 旧逻辑错在哪
+     *
+     * 原来是「桌面在前台 + 通透极简 ⇒ 根背景铺 `Color.TRANSPARENT`」，
+     * 想让桌面自己的画面透上来。但这条 112px 上躺着的**是原车
+     * `CarNavigationBar`**（面板窗口 2024 只是压在它上面），透明就等于把
+     * 原车栏放出来；而 [com.cardesk.launcher.ui.shell.DockBarView] 的
+     * `featheredBlur` 顶部 alpha 就是 0，于是「原车栏 + 我们的通透 Dock」
+     * 直接叠在一起。
+     *
+     * 更糟的是 `homeForeground` 是**焦点**语义：切到导航页时画中画拿焦点，
+     * 桌面 `onPause` → `homeForeground=false` → 根背景换成不透明的
+     * `OPAQUE_BAR_COLOR`（看起来就是一条经典 Dock），切回首页又变透明。
+     * 来回切页 ⇒ 原车栏 / 经典 Dock 交替闪现，正是用户描述的现象。
+     *
+     * ## 现在
+     *
+     * 交给纯函数 [DockBackdropPolicy]：预留区生效时**永远不透明** ——
+     * 通透感改由 [DockWallpaperStripDrawable]（同一张壁纸底图、同一个矩阵）
+     * 提供，和上层羽化模糊逐像素对齐，视觉不变、原车栏被彻底盖死。
+     */
+    private fun applyVisibleBackdrop() {
+        val minimal = runCatching { prefs.dockStyle == Prefs.DOCK_STYLE_MINIMAL }
+            .getOrDefault(false)
+        val backdrop = Glass.backdrop
+        val mode = DockBackdropPolicy.mode(
+            nativeInsets = nativeInsets,
+            homeForeground = homeForeground,
+            minimalStyle = minimal,
+            hasWallpaper = backdrop != null && !backdrop.isRecycled &&
+                backdrop.width > 0 && backdrop.height > 0,
+        )
+        when (mode) {
+            DockBackdropMode.WALLPAPER -> applyRootDrawable(DockWallpaperStripDrawable(OPAQUE_BAR_COLOR))
+            DockBackdropMode.TRANSPARENT -> applyRootBackground(null, android.graphics.Color.TRANSPARENT)
+            DockBackdropMode.OPAQUE -> applyRootBackground(null, OPAQUE_BAR_COLOR)
+        }
+    }
+
+    /** 给窗口（root）换一张背景 Drawable（壁纸底走这条），并回收上一张占位底图。 */
+    private fun applyRootDrawable(drawable: android.graphics.drawable.Drawable) {
+        val view = root ?: return
+        val vg = view as? android.view.ViewGroup ?: return
+        vg.background = drawable
+        // 先换背景再回收：旧 BitmapDrawable 已经不在这棵视图里了。
+        // [suppressedCoverBitmap] 是调用方（设置页 / 启动页）交过来的、下一帧还要重挂的
+        // 同一张底图，谁交的谁负责回收 —— 这里回收了，下次进占位态就是「用已回收的 Bitmap」崩溃。
+        val old = appliedCoverBitmap
+        appliedCoverBitmap = null
+        if (old != null && !old.isRecycled && old !== suppressedCoverBitmap) old.recycle()
     }
 
     /**
@@ -794,7 +844,10 @@ class GlobalDockService : Service() {
         }
         val old = appliedCoverBitmap
         appliedCoverBitmap = bitmap
-        if (old != null && old !== bitmap && !old.isRecycled) old.recycle()
+        // 同样不能回收 [suppressedCoverBitmap]：占位态会把同一张底图反复挂上来。
+        if (old != null && old !== bitmap && !old.isRecycled && old !== suppressedCoverBitmap) {
+            old.recycle()
+        }
     }
 
     /**
@@ -1640,13 +1693,36 @@ class GlobalDockService : Service() {
             svc.main.post { svc.updateVisibility() }
         }
 
-        /** Dock 圆角变更后同步刷新全局 Dock 宿主圆角底板。 */
+        /**
+         * Dock 圆角 / 样式变更后同步刷新全局 Dock 宿主底板。
+         *
+         * 走 [GlobalDockService.applyVisibleBackdrop] 而不是直接铺纯色：
+         * 「通透极简」的壁纸底也要跟着变（否则调一次圆角就把通透底刷成纯色，
+         * 用户看到的是「Dock 突然不透了」，反过来从经典切通透也会慢一拍）。
+         */
         fun refreshCornerRadius() {
             val svc = active ?: return
             svc.main.post {
                 if (svc.showing && !svc.blank && !svc.collapsed) {
-                    svc.applyRootBackground(null, OPAQUE_BAR_COLOR)
+                    svc.applyVisibleBackdrop()
                 }
+            }
+        }
+
+        /**
+         * 壁纸 / 日夜变化后刷新全局 Dock 的底板。
+         *
+         * 面板窗口是**另一个窗口**，桌面那边 `invalidateGlassLayers()` 刷不到它；
+         * 而「通透极简」的根背景现在就是那张模糊壁纸（[DockWallpaperStripDrawable]），
+         * 不跟着换会留一条颜色对不上的底边。
+         */
+        fun refreshBackdrop() {
+            val svc = active ?: return
+            svc.main.post {
+                if (svc.showing && !svc.blank && !svc.collapsed) {
+                    svc.applyVisibleBackdrop()
+                }
+                svc.activeBarView?.invalidate()
             }
         }
 
