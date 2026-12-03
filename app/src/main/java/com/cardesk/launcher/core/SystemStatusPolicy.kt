@@ -14,9 +14,10 @@ package com.cardesk.launcher.core
  * 对齐参考工程 UNI 的状态栏右端图标槽（`system_status_row.dart` +
  * 原生 `SystemStatusAdapter`）。它的规则是这几条：
  *
- * 1. **蜂窝信号**：`移动网络已知` **且** `当前没连 WiFi` 才显示 ——
- *    连了 WiFi 就不该再显示蜂窝信号（两条链路同时亮是误导）；
+ * 1. **蜂窝信号**：**常显** —— 车机自己始终有一条 4G 链路，
+ *    连了 WiFi 也不该让蜂窝图标消失（Phase 1 改；见 [SignalState]）；
  * 2. **热点**：开启才显示；**与 WiFi 互斥**（UNI 是 `if (hotspot) … else if (wifi)`）；
+ *    只有**有设备连入**才用强调色，并显示设备数角标（读不到就不显示角标，不编造）；
  * 3. **WiFi**：**已连接**才显示，图标按信号等级分档；
  * 4. **蓝牙**：`已知` **且** `已开启` 才显示，**已连接**用强调色。
  *
@@ -40,6 +41,33 @@ object SystemStatusPolicy {
     /** 满格（4 格）。 */
     const val LEVEL_MAX: Int = 4
 
+    /** 热点已连接设备数**读不到**（不显示角标，也不猜 0）。 */
+    const val CLIENT_UNKNOWN: Int = -1
+
+    /**
+     * 蜂窝图标的**信号状态**（Phase 1）。
+     *
+     * 只有 `level` 不够：`0` 与「读不到」在旧实现里都画成「四根空条」，
+     * 用户分不出「没信号」和「没读到」。现在两者各画各的标记：
+     *
+     * - [NORMAL]：四根条按 [Slot.level] 亮（1..4 格）；
+     * - [NO_SIGNAL]：移动数据关闭 / 0 格 → 弱色条 + 斜线（禁用/无信号）；
+     * - [UNKNOWN]：读不到 → **空心**条（未知），不假装没信号、也不假装有信号。
+     *
+     * 注意：[NO_SIGNAL] 与 [UNKNOWN] 的标记必须**肉眼可区分**，
+     * 不能都退化成「四根空条」（见 `StatusIconLayoutTest` / `ShellStatusBar.drawCellular`）。
+     */
+    enum class SignalState {
+        /** 正常：按等级亮条。 */
+        NORMAL,
+
+        /** 移动数据关闭或无信号：弱色条 + 斜线。 */
+        NO_SIGNAL,
+
+        /** 读不到：空心条。 */
+        UNKNOWN,
+    }
+
     /** 状态栏连接类图标的种类。 */
     enum class Kind {
         /** 蜂窝信号（车机自己的 4G）。 */
@@ -60,12 +88,16 @@ object SystemStatusPolicy {
      *
      * @param kind 图标种类
      * @param level 强弱等级（0..4）；[LEVEL_UNKNOWN] = 读不到
-     * @param emphasized 是否用**强调色**（已连接的蓝牙 / 开启的热点）
+     * @param emphasized 是否用**强调色**（已连接的蓝牙 / 有设备连入的热点）
+     * @param clients 热点已连接设备数；[CLIENT_UNKNOWN] = 读不到（其它种类恒为未知）
+     * @param signal 蜂窝信号状态（其它种类恒为 [SignalState.NORMAL]）
      */
     data class Slot(
         val kind: Kind,
         val level: Int = LEVEL_UNKNOWN,
         val emphasized: Boolean = false,
+        val clients: Int = CLIENT_UNKNOWN,
+        val signal: SignalState = SignalState.NORMAL,
     )
 
     /**
@@ -84,6 +116,8 @@ object SystemStatusPolicy {
         val wifiLevel: Int = LEVEL_UNKNOWN,
         /** 车机热点**已开启**。 */
         val hotspotOn: Boolean = false,
+        /** 热点已连接设备数；[CLIENT_UNKNOWN] = 读不到（不显示角标）。 */
+        val hotspotClients: Int = CLIENT_UNKNOWN,
         /** 移动网络（车机 4G）状态是否读到了。 */
         val mobileKnown: Boolean = false,
         /** 移动数据**已开启**。 */
@@ -106,7 +140,7 @@ object SystemStatusPolicy {
          * 把所有会影响画面的字段拼成一条字符串。
          */
         fun signature(): String = listOf(
-            wifiKnown, wifiConnected, wifiLevel, hotspotOn,
+            wifiKnown, wifiConnected, wifiLevel, hotspotOn, hotspotClients,
             mobileKnown, mobileEnabled, mobileLevel, mobileLabel,
             bluetoothKnown, bluetoothEnabled, bluetoothConnected,
         ).joinToString(",")
@@ -115,30 +149,41 @@ object SystemStatusPolicy {
     /**
      * 按规则算出**要画哪些图标**。
      *
-     * @return 从右往左排的图标槽列表（空列表 = 一个都不画）
+     * @return 从右往左排的图标槽列表（**永不为空**：蜂窝常显）
      */
     fun slots(s: Snapshot): List<Slot> {
         val out = ArrayList<Slot>(3)
 
-        // ① 蜂窝信号：移动网络已知、且**当前没连 WiFi** 才显示。
-        //    （连了 WiFi 还显示蜂窝信号，用户会以为流量在跑。）
-        if (s.mobileKnown && !s.wifiConnected) {
-            val level = when {
-                // 移动数据关着 → 没有信号（0 格）。
-                !s.mobileEnabled -> 0
-                // 读到了就用读到的等级。
-                s.mobileLevel >= 0 -> s.mobileLevel.coerceAtMost(LEVEL_MAX)
-                // 读不到 → 不猜（弱色空图标）。
-                else -> LEVEL_UNKNOWN
-            }
-            out.add(Slot(Kind.CELLULAR, level, emphasized = false))
+        // ① 蜂窝：**常显**（Phase 1）。连了 WiFi 也照样显示 ——
+        //    车机自己的 4G 链路始终在，消失会让用户以为车机断网。
+        val cellSignal = cellularSignal(s)
+        val cellLevel = when (cellSignal) {
+            SignalState.NORMAL -> s.mobileLevel.coerceIn(1, LEVEL_MAX)
+            SignalState.NO_SIGNAL -> 0
+            SignalState.UNKNOWN -> LEVEL_UNKNOWN
         }
+        out.add(Slot(Kind.CELLULAR, level = cellLevel, signal = cellSignal))
 
         // ② 热点 / WiFi：**互斥**，热点优先（UNI 是 `if (hotspot) … else if (wifi)`）。
         if (s.hotspotOn) {
-            out.add(Slot(Kind.HOTSPOT, emphasized = true))
+            // 有设备连入才强调；读不到设备数（-1）时**不猜**，用普通色、不画角标。
+            out.add(
+                Slot(
+                    Kind.HOTSPOT,
+                    emphasized = s.hotspotClients > 0,
+                    clients = s.hotspotClients,
+                ),
+            )
         } else if (s.wifiConnected) {
-            out.add(Slot(Kind.WIFI, level = s.wifiLevel, emphasized = false))
+            val level =
+                if (s.wifiLevel >= 0) s.wifiLevel.coerceAtMost(LEVEL_MAX) else LEVEL_UNKNOWN
+            out.add(
+                Slot(
+                    Kind.WIFI,
+                    level = level,
+                    signal = if (level >= 0) SignalState.NORMAL else SignalState.UNKNOWN,
+                ),
+            )
         }
 
         // ③ 蓝牙：已知 **且** 已开启才显示；已连接用强调色。
@@ -150,20 +195,31 @@ object SystemStatusPolicy {
     }
 
     /**
+     * 蜂窝信号状态（给绘制层用，纯逻辑）。
+     *
+     * - 移动网络读不到 → [SignalState.UNKNOWN]；
+     * - 移动数据关闭，或等级为 0 → [SignalState.NO_SIGNAL]（禁用/无信号）；
+     * - 等级 -1（已知在蜂窝上但强度读不到）→ [SignalState.UNKNOWN]；
+     * - 其余 → [SignalState.NORMAL]。
+     */
+    fun cellularSignal(s: Snapshot): SignalState = when {
+        !s.mobileKnown -> SignalState.UNKNOWN
+        !s.mobileEnabled -> SignalState.NO_SIGNAL
+        s.mobileLevel == 0 -> SignalState.NO_SIGNAL
+        s.mobileLevel < 0 -> SignalState.UNKNOWN
+        else -> SignalState.NORMAL
+    }
+
+    /**
      * 蜂窝等级（给绘制层用）。
      *
-     * 读不到移动网络时返回 [LEVEL_UNKNOWN]。
+     * 读不到移动网络 / 强度读不到时返回 [LEVEL_UNKNOWN]；禁用/无信号返回 0。
      */
-    fun cellularLevel(s: Snapshot): Int =
-        if (s.mobileKnown) {
-            when {
-                !s.mobileEnabled -> 0
-                s.mobileLevel >= 0 -> s.mobileLevel.coerceAtMost(LEVEL_MAX)
-                else -> LEVEL_UNKNOWN
-            }
-        } else {
-            LEVEL_UNKNOWN
-        }
+    fun cellularLevel(s: Snapshot): Int = when (cellularSignal(s)) {
+        SignalState.NORMAL -> s.mobileLevel.coerceIn(1, LEVEL_MAX)
+        SignalState.NO_SIGNAL -> 0
+        SignalState.UNKNOWN -> LEVEL_UNKNOWN
+    }
 
     /**
      * WiFi 等级（给绘制层用）。

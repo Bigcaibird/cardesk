@@ -101,6 +101,21 @@ class SystemStatusSampler(private val context: Context) {
     private var lastBtConnected: Boolean? = null
 
     /**
+     * 热点已连接设备数（[softApCallback] 回吐）。
+     *
+     * `-1` = **读不到**，`0` = 确实没有设备 ——「不知道」不能画成「0 台」。
+     */
+    @Volatile
+    private var softApClients: Int = SystemStatusPolicy.CLIENT_UNKNOWN
+
+    /** 最近一次 `onStateChanged` 的 AP 状态（[SOFT_AP_STATE_UNKNOWN] = 还没收到过）。 */
+    @Volatile
+    private var softApState: Int = SOFT_AP_STATE_UNKNOWN
+
+    /** 注册成功后的 `WifiManager$SoftApCallback` 代理（注销时要用同一个实例）。 */
+    private var softApCallback: Any? = null
+
+    /**
      * 蓝牙连接事件广播（BUG-20261203-01）。
      *
      * 除了 ACL 连接/断开，还听 A2DP / HFP 的连接态变化 —— 手机上「连车机」时
@@ -134,12 +149,15 @@ class SystemStatusSampler(private val context: Context) {
         val h = Handler(t.looper)
         worker = h
         registerBtEvents()
+        // 热点客户端数没有可轮询的公开 API，只能挂隐藏回调（见 [registerSoftApCallback]）。
+        registerSoftApCallback(h)
         h.post(poll(listener))
     }
 
     /** 停止采样。 */
     fun stop() {
         running = false
+        unregisterSoftApEvents()
         unregisterBtEvents()
         listener = null
         worker?.removeCallbacksAndMessages(null)
@@ -149,6 +167,8 @@ class SystemStatusSampler(private val context: Context) {
         lastSignature = null
         lastBtConnected = null
         aclDevices.clear()
+        softApClients = SystemStatusPolicy.CLIENT_UNKNOWN
+        softApState = SOFT_AP_STATE_UNKNOWN
     }
 
     private fun poll(listener: Listener): Runnable = object : Runnable {
@@ -209,6 +229,82 @@ class SystemStatusSampler(private val context: Context) {
         runCatching { context.applicationContext.unregisterReceiver(btReceiver) }
     }
 
+    // ------------------------------------------------------- 热点设备数（隐藏回调）
+
+    /**
+     * 注册 `WifiManager$SoftApCallback`（AOSP 9/10 的 @hide 接口）。
+     *
+     * ## 为什么非要挂回调
+     *
+     * 状态栏要显示「热点连着几台设备」，但公开 API 里**没有**这个数：
+     * `WifiManager` 既没有 `getClientList()`（AOSP 9/10 已删），
+     * 也没有可轮询的计数。官方给系统应用的只有这个隐藏回调：
+     *
+     * ```
+     * registerSoftApCallback(SoftApCallback, Handler)
+     *   ├─ onStateChanged(int state, int failureReason)
+     *   └─ onNumClientsChanged(int numClients)
+     * ```
+     *
+     * 文档保证「注册成功后立刻回调一次当前状态与客户端数」，所以挂上就有初值。
+     * 注册需要 `NETWORK_SETTINGS`（system flavor 声明了，见
+     * `app/src/system/AndroidManifest.xml`），普通 flavor 上大概率
+     * `SecurityException` —— 那就当读不到（`-1`），**不猜 0**。
+     *
+     * 回调跑在传入的 [handler]（采样线程）上，改完 [softApClients] 立刻 [poke] 补采，
+     * 用户插拔设备时图标不用等 2 秒轮询。
+     */
+    private fun registerSoftApCallback(handler: Handler) {
+        val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            ?: return
+        val iface = runCatching { Class.forName(CLS_SOFT_AP_CALLBACK) }.getOrNull() ?: return
+        val proxy = runCatching {
+            java.lang.reflect.Proxy.newProxyInstance(iface.classLoader, arrayOf(iface)) { _, method, args ->
+                when (method.name) {
+                    "onNumClientsChanged" -> {
+                        softApClients = (args?.firstOrNull() as? Int)
+                            ?.coerceAtLeast(0) ?: SystemStatusPolicy.CLIENT_UNKNOWN
+                        poke()
+                    }
+                    "onStateChanged" -> {
+                        softApState = (args?.firstOrNull() as? Int) ?: SOFT_AP_STATE_UNKNOWN
+                        poke()
+                    }
+                }
+                null
+            }
+        }.getOrNull() ?: return
+        val registered = runCatching {
+            val m = wm.javaClass.methods.firstOrNull {
+                it.name == "registerSoftApCallback" && it.parameterTypes.size == 2
+            } ?: return@runCatching false
+            m.invoke(wm, proxy, handler)
+            true
+        }.getOrDefault(false)
+        if (registered) {
+            softApCallback = proxy
+        } else {
+            warnOnce(
+                "hotspot-clients",
+                "热点设备数读不到（SoftApCallback 注册失败）",
+                "hint" to "隐藏 API，需 NETWORK_SETTINGS",
+            )
+        }
+    }
+
+    /** 注销 [softApCallback]（用注册时那个代理实例，不能新建）。 */
+    private fun unregisterSoftApEvents() {
+        val proxy = softApCallback ?: return
+        softApCallback = null
+        val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            ?: return
+        runCatching {
+            wm.javaClass.methods.firstOrNull {
+                it.name == "unregisterSoftApCallback" && it.parameterTypes.size == 1
+            }?.invoke(wm, proxy)
+        }
+    }
+
     // ------------------------------------------------------------------ 采样
 
     /**
@@ -230,7 +326,8 @@ class SystemStatusSampler(private val context: Context) {
             wifiKnown = wifi.known,
             wifiConnected = wifi.connected,
             wifiLevel = wifi.level,
-            hotspotOn = hotspot,
+            hotspotOn = hotspot.on,
+            hotspotClients = hotspot.clients,
             mobileKnown = mobile.known,
             mobileEnabled = mobile.enabled,
             mobileLevel = mobile.level,
@@ -270,22 +367,61 @@ class SystemStatusSampler(private val context: Context) {
         return WifiRead(known = true, connected = true, level = level, rawRssi = rssi)
     }
 
+    private data class HotspotRead(
+        val on: Boolean,
+        /** 已连接设备数；[SystemStatusPolicy.CLIENT_UNKNOWN] = 读不到（不是 0 台）。 */
+        val clients: Int,
+    )
+
     /**
-     * 车机热点开没开。
+     * 车机热点开没开 + 连着几台设备。
+     *
+     * ## 开关
      *
      * `WifiManager.isWifiApEnabled()` 是**隐藏 API**，用反射取。
+     * 如果 [softApCallback] 已经回吐过 `onStateChanged`，以它为准
+     * （AOSP 常量：11 DISABLED / 12 ENABLING / 13 ENABLED / 14 DISABLING）。
      *
-     * 读不到 → 当作**没开**（不显示热点图标）。
+     * ## 设备数
+     *
+     * 优先用 [softApClients]（SoftApCallback 推来的）；没有回调时退一步
+     * 反射试 `getClientList()`（少数厂商 ROM 还留着），再不行就是
+     * [SystemStatusPolicy.CLIENT_UNKNOWN] —— 宁可**不画角标**，也不编一个 0。
+     *
+     * 读不到开关 → 当作**没开**（不显示热点图标）。
      * 宁可少显示一个图标，也不要显示一个「其实没开热点」的图标。
      */
-    private fun readHotspot(): Boolean {
+    private fun readHotspot(): HotspotRead {
         val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-            ?: return false
-        return runCatching {
+            ?: return HotspotRead(on = false, clients = SystemStatusPolicy.CLIENT_UNKNOWN)
+        val reflectedOn = runCatching {
             val m = wm.javaClass.getMethod("isWifiApEnabled")
             m.invoke(wm) as? Boolean ?: false
         }.getOrDefault(false)
+        val on = if (softApState != SOFT_AP_STATE_UNKNOWN) {
+            softApState == WIFI_AP_STATE_ENABLED
+        } else {
+            reflectedOn
+        }
+        if (!on) {
+            // 关了就把上次的设备数清掉，免得热点再开时短暂显示旧角标。
+            softApClients = SystemStatusPolicy.CLIENT_UNKNOWN
+            return HotspotRead(on = false, clients = 0)
+        }
+        val clients = if (softApClients >= 0) softApClients else readHotspotClientsByList(wm)
+        return HotspotRead(on = true, clients = clients)
     }
+
+    /**
+     * 兜底：反射 `WifiManager.getClientList()`（部分厂商 ROM 仍保留）。
+     *
+     * 返回列表长度；方法不存在 / 调不通 / 返回 null 都算读不到（-1）。
+     */
+    private fun readHotspotClientsByList(wm: WifiManager): Int = runCatching {
+        val m = wm.javaClass.getMethod("getClientList")
+        val list = m.invoke(wm) as? List<*> ?: return SystemStatusPolicy.CLIENT_UNKNOWN
+        list.size
+    }.getOrDefault(SystemStatusPolicy.CLIENT_UNKNOWN)
 
     private data class BtRead(
         val known: Boolean,
@@ -495,6 +631,15 @@ class SystemStatusSampler(private val context: Context) {
 
         /** 车机 TBox 类名。 */
         const val CLS_TBOX = "com.ecarx.xui.adaptapi.tbox.TBox"
+
+        /** 热点客户端数回调（AOSP 9/10 @hide 接口）。 */
+        const val CLS_SOFT_AP_CALLBACK = "android.net.wifi.WifiManager\$SoftApCallback"
+
+        /** 还没收到过 `onStateChanged`。 */
+        const val SOFT_AP_STATE_UNKNOWN = -1
+
+        /** `WifiManager.WIFI_AP_STATE_ENABLED`（隐藏常量，写死避免反射）。 */
+        const val WIFI_AP_STATE_ENABLED = 13
 
         /** 同类告警的最小间隔（毫秒）—— 采样每 2 秒一轮，不限频就是刷屏。 */
         const val WARN_INTERVAL_MS = 60_000L
