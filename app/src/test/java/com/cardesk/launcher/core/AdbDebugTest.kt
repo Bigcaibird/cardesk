@@ -83,6 +83,20 @@ class AdbDebugTest {
     }
 
     @Test
+    fun enableDebugSkipsDeveloperPageWhenComponentMissing() {
+        // 本机 AVD 没有 com.android.settings：组件步骤应跳过，不能把 ADB 开关一起回滚。
+        val backend = FakeBackend().apply { componentAvailable = false }
+        val store = FakeStore()
+        val outcome = controller(backend, store).enableDebug()
+
+        assertTrue(outcome.ok)
+        assertEquals("1", backend.settings[AdbDebug.SETTING_DEV])
+        assertEquals("1", backend.settings[AdbDebug.SETTING_ADB])
+        assertEquals(AdbDebug.COMPONENT_STATE_DEFAULT, backend.componentState)
+        assertTrue(outcome.detail.contains("已跳过"))
+    }
+
+    @Test
     fun enableDebugRollsBackWhenSettingWriteFails() {
         val backend = FakeBackend()
         backend.failSettings += AdbDebug.SETTING_ADB
@@ -307,6 +321,62 @@ class AdbDebugTest {
     }
 
     @Test
+    fun restartAdbdFromNoFunctionLeavesAdbBitOn() {
+        // 真车现场：自动 ADB 只写了 adb_enabled，USB 功能位还是 0。
+        // 旧兜底会「切到 ADB → 再切回 0」，adbd 刚起来就被关掉 —— 这正是自动 ADB 无效的直接原因之一。
+        val backend = FakeBackend()
+        backend.failProperties += AdbDebug.PROP_CTL_RESTART
+        backend.canManageUsb = true
+        backend.usbFunctions = 0L
+        val store = FakeStore()
+
+        controller(backend, store).restartAdbd()
+
+        assertEquals("adbd 要跑起来，最终功能位必须含 ADB", 4L, backend.usbFunctions)
+        assertNotNull("动过 USB 功能位就必须留快照，否则「恢复 USB 接口」退不回去", store.usb)
+        assertEquals(0L, store.usb!!.functions)
+    }
+
+    @Test
+    fun restartAdbdKeepsOtherUsbFunctionsWhenTurningAdbOn() {
+        val backend = FakeBackend()
+        backend.failProperties += AdbDebug.PROP_CTL_RESTART
+        backend.canManageUsb = true
+        backend.usbFunctions = 8L // MTP
+        backend.usbAdbFunction = 4L
+
+        controller(backend, FakeStore()).restartAdbd()
+
+        assertEquals("打开 ADB 不能把 MTP 挤掉", 12L, backend.usbFunctions)
+    }
+
+    @Test
+    fun restartAdbdKeepsExistingUsbSnapshot() {
+        val backend = FakeBackend()
+        backend.failProperties += AdbDebug.PROP_CTL_RESTART
+        backend.canManageUsb = true
+        backend.usbFunctions = 0L
+        val store = FakeStore().apply { usb = AdbUsbSnapshot(1L) }
+
+        controller(backend, store).restartAdbd()
+
+        assertEquals("已有快照是用户原来的值，不能被这次改动覆盖", 1L, store.usb!!.functions)
+    }
+
+    @Test
+    fun restartAdbdTurnsAdbBitOffWhenDebugSwitchOff() {
+        val backend = FakeBackend()
+        backend.failProperties += AdbDebug.PROP_CTL_RESTART
+        backend.canManageUsb = true
+        backend.settings[AdbDebug.SETTING_ADB] = "0"
+        backend.usbFunctions = 4L
+
+        controller(backend, FakeStore()).restartAdbd()
+
+        assertEquals("关调试时最终状态不该留着 ADB 位", 0L, backend.usbFunctions)
+    }
+
+    @Test
     fun restartAdbdFailsWithoutManageUsbPermission() {
         val backend = FakeBackend()
         backend.failProperties += AdbDebug.PROP_CTL_RESTART
@@ -497,6 +567,7 @@ class AdbDebugTest {
         val ignoreReadBack = HashSet<String>()
 
         var componentState = AdbDebug.COMPONENT_STATE_DEFAULT
+        var componentAvailable = true
         var usbFunctions = 0L
         var usbAdbFunction = 4L
         var portOpen = false
@@ -515,6 +586,8 @@ class AdbDebugTest {
         }
 
         override fun componentState(): Int = componentState
+
+        override fun componentAvailable(): Boolean = componentAvailable
 
         override fun writeComponentState(state: Int) {
             componentState = state

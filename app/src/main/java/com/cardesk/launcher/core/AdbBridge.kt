@@ -75,7 +75,13 @@ object AdbBridge {
             runCatching { pm.getComponentEnabledSetting(devComponent) }
                 .getOrDefault(AdbDebug.COMPONENT_STATE_DEFAULT)
 
+        override fun componentAvailable(): Boolean =
+            runCatching { pm.getActivityInfo(devComponent, 0) }.isSuccess
+
         override fun writeComponentState(state: Int) {
+            // 没有这个组件就跳过：`setComponentEnabledSetting` 会抛 Unknown component，
+            // 以前这会把「自动 ADB」整个打断（本机 AVD 是 com.ecarx.settings，没有 AOSP Settings）。
+            if (!componentAvailable()) return
             runCatching {
                 pm.setComponentEnabledSetting(devComponent, state, PackageManager.DONT_KILL_APP)
             }.getOrElse {

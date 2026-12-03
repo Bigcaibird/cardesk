@@ -191,6 +191,14 @@ interface AdbBackend {
     /** 读开发者选项组件状态（`PackageManager.getComponentEnabledSetting`）。 */
     fun componentState(): Int
 
+    /**
+     * 开发者页面组件是否存在。
+     *
+     * 不是所有 ROM 都装了 AOSP `com.android.settings`（例如部分车机换成厂商设置），
+     * 不存在时这一步没有可开关的入口，应跳过而不是把整条 ADB 链路判失败。
+     */
+    fun componentAvailable(): Boolean = true
+
     /** 写开发者选项组件状态。 */
     fun writeComponentState(state: Int)
 
@@ -463,18 +471,29 @@ class AdbController(
         return try {
             writeSettingChecked(AdbDebug.SETTING_DEV, "1")
             writeSettingChecked(AdbDebug.SETTING_ADB, "1")
-            backend.writeComponentState(AdbDebug.COMPONENT_STATE_ENABLED)
+            // 开发者页面入口只是「给人看的开关」：有的 ROM 根本没有这个组件，
+            // 跳过它，别让它把 ADB 本体（adb_enabled + USB 功能位）一起回滚。
+            val pageAvailable = backend.componentAvailable()
+            if (pageAvailable) {
+                backend.writeComponentState(AdbDebug.COMPONENT_STATE_ENABLED)
+            }
             requireSame("1", backend.readSetting(AdbDebug.SETTING_DEV), AdbDebug.SETTING_DEV)
             requireSame("1", backend.readSetting(AdbDebug.SETTING_ADB), AdbDebug.SETTING_ADB)
-            requireSame(
-                AdbDebug.COMPONENT_STATE_ENABLED,
-                backend.componentState(),
-                "开发者页面组件状态",
-            )
+            if (pageAvailable) {
+                requireSame(
+                    AdbDebug.COMPONENT_STATE_ENABLED,
+                    backend.componentState(),
+                    "开发者页面组件状态",
+                )
+            }
             AdbOutcome(
                 true,
                 "调试开关已开启并回读确认",
-                "开发者选项与 USB 调试均为开启；开发者页面入口已显式启用。",
+                if (pageAvailable) {
+                    "开发者选项与 USB 调试均为开启；开发者页面入口已显式启用。"
+                } else {
+                    "开发者选项与 USB 调试均为开启；本 ROM 无 AOSP 开发者页面入口，已跳过该步。"
+                },
             )
         } catch (t: Throwable) {
             val rollback = runCatching { applyDebugSnapshot(snapshot) }.exceptionOrNull()
@@ -682,7 +701,20 @@ class AdbController(
      * 重启 adbd。
      *
      * 首选 `ctl.restart=adbd`；这条路走不通但有 `MANAGE_USB` 权限时，
-     * 切 USB 功能位（0 ↔ ADB）逼系统重连 adbd。
+     * 切 USB 功能位（先切走、再切回来）逼系统重连 adbd。
+     *
+     * ## 修复 2.0.16-preview：兜底不能把 ADB 位切没
+     *
+     * 以前兜底是「切到 `current` 的反面，`finally` 再切回 `current`」。
+     * 当 `current` 里**本来就没有 ADB 位**（自动 ADB 开机时就是这种状态：
+     * 只写了 `adb_enabled`，没人动过 USB 功能位）时，这串动作等于
+     * 「先打开 ADB → 再立刻关掉」：adbd 刚被拉起来就停了，
+     * 无线那条也因此始终等不到 5555 监听。
+     *
+     * 现在的规则：**既然是在开调试，最终状态必须含 ADB 位**
+     * （`adb_enabled` 被显式关掉时才反过来去掉 ADB 位）。
+     * 光有 `current` 这个值本身会丢信息，所以真要改动前先补一份 USB 快照，
+     * 让「恢复 USB 接口」能退回原值。
      */
     fun restartAdbd() {
         try {
@@ -693,12 +725,27 @@ class AdbController(
         }
         val current = backend.usbFunctions()
         val adbFunction = backend.usbAdbFunction()
-        val off = if (current == adbFunction) 0L else adbFunction
+        // 读不到就当「调试开着」：宁可把 ADB 位留下，也不要在回读偶发失败时把调试通道关掉。
+        val debugOn =
+            runCatching { backend.readSetting(AdbDebug.SETTING_ADB) }.getOrNull() != "0"
+        val target =
+            if (debugOn) current or adbFunction
+            else current and adbFunction.inv()
+        if (target != current && store.loadUsb() == null) {
+            store.saveUsb(AdbUsbSnapshot(current))
+        }
+        // 先切到「与目标相反」的那一档，再切回目标：ADB 位先掉再起，adbd 才会重新读配置。
+        // 目标含 ADB 位时「相反」就是去掉 ADB 位，反之以 ADB 位为支点。
+        val kick =
+            if (target and adbFunction != 0L) target and adbFunction.inv()
+            else target or adbFunction
         try {
-            backend.requestUsb(off)
-            sleeper(AdbDebug.USB_TOGGLE_SETTLE_MS)
+            if (kick != current) {
+                backend.requestUsb(kick)
+                sleeper(AdbDebug.USB_TOGGLE_SETTLE_MS)
+            }
         } finally {
-            backend.requestUsb(current)
+            backend.requestUsb(target)
         }
     }
 
