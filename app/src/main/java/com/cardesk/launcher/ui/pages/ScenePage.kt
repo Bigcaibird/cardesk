@@ -39,6 +39,7 @@ import com.cardesk.launcher.core.car3d.Car3dPainter
 import com.cardesk.launcher.core.car3d.CarPose
 import com.cardesk.launcher.core.log.LogTags
 import com.cardesk.launcher.core.log.Logx
+import com.cardesk.launcher.core.media.CenterLyricPalette
 import com.cardesk.launcher.core.media.CoverAccent
 import com.cardesk.launcher.core.media.MediaSources
 import com.cardesk.launcher.core.media.MusicCardVisuals
@@ -1284,7 +1285,7 @@ class ScenePage(context: Context) : View(context) {
      *
      * **KTV 两行两句一样大**（都是 40px）——
      * 用户要求「前后句保持大小一样，不需要区分前后句大小」。
-     * 当前句靠**粗体 + 青色逐字擦除**认出来，不靠字号。
+     * 当前句靠**粗体 + 绿色逐字擦除**认出来，不靠字号。
      *
      * **为什么当前行不总在中间**：三行是「上 1 / 当前 / 下 1」（当前句夹在中间），
      * KTV 式是「**当前句在上、下一句在下**」（唱过的那句往上走掉，
@@ -1293,13 +1294,13 @@ class ScenePage(context: Context) : View(context) {
      * KTV = 0 且在最上）。
      *
      * **为什么字号分档**：同字号会糊成一片，扫一眼看不出哪句是「正在唱」。
-     * 现在「字号越大越靠近当前句 + 颜色越亮越靠近当前句」，
+     * 现在「字号越大越靠近当前句 + 衬句用柔白、当前句用白绿」，
      * 两层线索叠在一起，视线自然落到当前那一句。
      * （第117轮按用户要求**只减行数、不改字号**：三行沿用原来的 40 / 56 / 40。）
      *
      * **为什么当前行不一定用最大档**：KTV 两行是用户明确要求
      * 「前后句保持大小一样」的 —— 那种布局里**不靠字号区分前后句**，
-     * 改靠颜色（当前句亮 / 衬句暗）+ 逐字擦除。
+     * 改靠固定白绿（当前句已唱翠绿 / 未唱纯白，衬句柔白）+ 逐字擦除。
      * 所以字号档也由布局清单给，绘制代码不假设「当前行最大」。
      *
      * **为什么整块居中而不是写死某一行**：第 114 轮把字号做成了设置里可调，
@@ -1346,7 +1347,7 @@ class ScenePage(context: Context) : View(context) {
         // 行距：基础行距 × 布局的行距倍数 × 用户的字号缩放 × 用户的行间距倍数。
         // KTV 式两行是「分开的两块」，倍数大于 1（见 LyricLayout.gapScale）。
         val gap = LYRIC_GAP_MAIN * layout.gapScale * k * lyricLineGapScale
-        // 每行颜色：越靠近当前行越亮。
+        // 每行颜色：固定白绿，不读壁纸 / 主题 / 封面（见 CenterLyricPalette）。
         val colors = IntArray(rows) { lyricColorOf(layout.sizeTiers[it]) }
 
         // —— 按真实字体度量推各行基线 ——
@@ -1413,6 +1414,14 @@ class ScenePage(context: Context) : View(context) {
             text.typeface = Typeface.DEFAULT
             text.textSize = sizes[i]
             text.color = colors[i]
+            // 固定暗影：白 / 绿字压在任意壁纸上都要有字形边缘的托底。
+            // （LyricWipeText 画完会清掉 shadow，所以当前句还要再设一次。）
+            text.setShadowLayer(
+                CenterLyricPalette.SHADOW_RADIUS,
+                0f,
+                CenterLyricPalette.SHADOW_DY,
+                CenterLyricPalette.SHADOW_COLOR,
+            )
             val inkTop = base[i] - asc[i]
             val leftX = anchors?.get(i)?.leftX
             val w = if (guideOn && inkTop < LYRIC_GUIDE_CARD_BOTTOM) {
@@ -1432,7 +1441,7 @@ class ScenePage(context: Context) : View(context) {
         }
 
         // —— 当前句（视觉焦点）—— 带**擦除高亮** ——
-        // 已唱到的部分用强调色，还没唱到的部分保持暗色，比例随播放位置往前推。
+        // 已唱到的部分固定翠绿，还没唱到的部分纯白，比例随播放位置往前推。
         if (used[current].isNotEmpty()) {
             text.typeface = if (layout.boldCurrent) {
                 Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
@@ -1440,6 +1449,12 @@ class ScenePage(context: Context) : View(context) {
                 Typeface.DEFAULT
             }
             text.textSize = sizes[current]
+            text.setShadowLayer(
+                CenterLyricPalette.SHADOW_RADIUS,
+                0f,
+                CenterLyricPalette.SHADOW_DY,
+                CenterLyricPalette.SHADOW_COLOR,
+            )
             val curLeftX = anchors?.get(current)?.leftX
             val mainText = clipLabel(used[current], lyricMaxWidth(curLeftX))
             com.cardesk.launcher.ui.widget.LyricWipeText.draw(
@@ -1448,8 +1463,8 @@ class ScenePage(context: Context) : View(context) {
                 cx = cx,
                 baseline = base[current],
                 paint = text,
-                activeColor = Skin.ACCENT,
-                inactiveColor = Skin.TEXT,
+                activeColor = CenterLyricPalette.ACTIVE,
+                inactiveColor = CenterLyricPalette.INACTIVE,
                 fraction = lyricWipeState.display,
                 edgePx = com.cardesk.launcher.core.media.LyricWipe.edgeWidth(resources.displayMetrics.density),
                 maxWidth = lyricMaxWidth(curLeftX),
@@ -1457,7 +1472,8 @@ class ScenePage(context: Context) : View(context) {
             )
         }
 
-        // 还原画笔状态（`text` 是整页共用的，别把「粗体 56px」留给后面的绘制）。
+        // 还原画笔状态（`text` 是整页共用的，别把「粗体 56px + 阴影」留给后面的绘制）。
+        text.clearShadowLayer()
         text.textAlign = Paint.Align.LEFT
         text.typeface = Typeface.DEFAULT
         text.textSize = LYRIC_FAR_SIZE
@@ -1493,14 +1509,15 @@ class ScenePage(context: Context) : View(context) {
         else -> LYRIC_FAR_SIZE
     }
 
-    /** 字号档 → 颜色（越靠近当前句越亮）。 */
-    private fun lyricColorOf(tier: Int): Int = when (tier) {
-        // 第222轮：中心歌词**直接压在壁纸上** ⇒ 颜色按壁纸明暗走
-        // （见 [com.cardesk.launcher.core.WallpaperContrast]）。
-        com.cardesk.launcher.core.media.LyricSizeTier.MAIN -> Skin.overlayCenter.text
-        com.cardesk.launcher.core.media.LyricSizeTier.NEAR -> Skin.overlayCenter.soft
-        else -> Skin.overlayCenter.faint
-    }
+    /**
+     * 字号档 → 固定颜色。
+     *
+     * 桌面大字歌词**不再**按壁纸明暗取墨色（旧逻辑见
+     * [com.cardesk.launcher.core.WallpaperContrast]）：壁纸是照片时，
+     * 区域平均亮度代表不了字形背后的那一小块底色，颜色会忽深忽浅。
+     * 现在统一走 [CenterLyricPalette]，桌面和设置页预览共用同一份。
+     */
+    private fun lyricColorOf(tier: Int): Int = CenterLyricPalette.colorOf(tier)
 
     // ---------------------------------------------------------------- 导航引导
 
