@@ -89,4 +89,32 @@ class MediaTextTest {
         assertEquals("不才", MediaText.unwrapTitleArtistCombo("不才", "", ""))
         assertEquals("不才", MediaText.unwrapTitleArtistCombo("夜航星 - 不才", "", ""))
     }
+
+    // -------------------------------------------------- 「没有歌」的占位标题
+
+    @Test
+    fun isPlaceholderTrackTitle_catchesNoTrackTitles() {
+        // 蓝牙刚连上、AVRCP 还没补发元数据时，会话报的就是这些 —— 拿去搜封面/歌词
+        // 只会搜回一首无关的歌（真车日志里 `score=100 gotTitle=Not Provided`）。
+        assertTrue(MediaText.isPlaceholderTrackTitle(null))
+        assertTrue(MediaText.isPlaceholderTrackTitle(""))
+        assertTrue(MediaText.isPlaceholderTrackTitle("   "))
+        assertTrue(MediaText.isPlaceholderTrackTitle("Not Provided"))
+        assertTrue(MediaText.isPlaceholderTrackTitle(" not provided "))
+        assertTrue(MediaText.isPlaceholderTrackTitle("Unknown"))
+        assertTrue(MediaText.isPlaceholderTrackTitle("<unknown>"))
+        assertTrue(MediaText.isPlaceholderTrackTitle("No Title"))
+        assertTrue(MediaText.isPlaceholderTrackTitle("暂无播放"))
+        assertTrue(MediaText.isPlaceholderTrackTitle("未知"))
+        assertTrue(MediaText.isPlaceholderTrackTitle("无"))
+    }
+
+    @Test
+    fun isPlaceholderTrackTitle_keepsRealTitles() {
+        assertFalse(MediaText.isPlaceholderTrackTitle("海陆风"))
+        // 歌名里带 unknown 不算占位 —— 只认整串完全相等，宁可多搜一次
+        assertFalse(MediaText.isPlaceholderTrackTitle("Unknown Artist"))
+        assertFalse(MediaText.isPlaceholderTrackTitle("未知的旅程"))
+        assertFalse(MediaText.isPlaceholderTrackTitle("无问"))
+    }
 }
