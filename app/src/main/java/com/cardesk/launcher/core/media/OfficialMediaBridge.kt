@@ -46,6 +46,10 @@ import java.util.concurrent.Executors
  * 1. **只接管能桥接的来源**（[MediaBridgePolicy.isBridgeable]）：
  *    三方在线播放器，以及**系统蓝牙音乐** —— 后者在车机上没有独立的 MediaCenter
  *    客户端，仪表和方控本来就收不到它，所以由我们转报成在线音乐源（只声明在线类型）。
+ *    但蓝牙是**只转报**（[MediaBridgePolicy.isRelayOnly]）：注册 + 上报歌名/播放态/进度，
+ *    **绝不 `requestPlay` / `updateCurrentSourceType`** —— 一旦 claim，原车就把当前音源
+ *    切到我们身上，手机那条 A2DP 通路会被原车暂停（用户听到的是「刚连上没声音，还自己暂停」，
+ *    BUG-20261203-04）。
  *    原车收音机 / USB / 系统多媒体有它们自己的 owner，我们不碰 —— UNI 注释：
  *    "Never pose as the original radio/BT/USB owner"。
  * 2. **Binder 调用一律走单线程 worker**（[worker]）。
@@ -876,7 +880,9 @@ object OfficialMediaBridge {
      * ## 什么时候**不**claim
      *
      * - 目标不能桥接（空 / 收音机 / USB / 系统多媒体）→ 红线，绝不碰；
-     *   系统蓝牙音乐是例外（我们替它转报，见 [MediaBridgePolicy.isBridgeable]）；
+     * - 目标是**只转报**来源（系统蓝牙音乐，见 [MediaBridgePolicy.isRelayOnly]）→
+     *   **绝不 claim**：claim 会把原车当前音源切到我们身上，手机那条 A2DP 通路随即被
+     *   暂停（BUG-20261203-04）。注册 + 转报歌名/播放态照旧，方控和仪表都不受影响；
      * - 车机自带音源正在放 → 对标 App 也是 skip 的，别打断用户正在听的电台；
      * - 这个目标已经 claim 过 → 只 claim 一次，不跟用户手动切源打架。
      */
@@ -956,9 +962,23 @@ object OfficialMediaBridge {
         try {
             val stateChanged = next.playing != lastPlaying
             val sourceChanged = next.source != lastSource
-            val acquire = MediaBridgePolicy.shouldAcquire(next.playing, stateChanged, sourceChanged)
+            val acquire = MediaBridgePolicy.shouldAcquire(
+                next.playing, stateChanged, sourceChanged, next.source,
+            )
             lastSource = next.source
             lastPlaying = next.playing
+            if (!acquire && (stateChanged || sourceChanged) &&
+                MediaBridgePolicy.isRelayOnly(next.source)
+            ) {
+                // 蓝牙音乐只转报：注册已经拿到方控，歌名/播放态/进度也照常喂给仪表，
+                // 唯独不 requestPlay / updateCurrentSourceType —— 那会把原车当前音源
+                // 切走，进而把手机那条 A2DP 通路暂停掉（BUG-20261203-04）。
+                Logx.i(
+                    LogTags.MEDIA, "OEM 媒体桥：蓝牙音乐只转报，不抢播放入口",
+                    "playing" to next.playing, "title" to next.title,
+                    "stateChanged" to stateChanged, "sourceChanged" to sourceChanged,
+                )
+            }
             if (acquire) {
                 // 第135轮：`playClaimed` 的语义改成「**曾经成功接管过**」，
                 // 失败时**不清零** —— 之前一次成功的接管不该被后面一次
