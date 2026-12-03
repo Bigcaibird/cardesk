@@ -32,6 +32,9 @@ object LyricWipeText {
     /**
      * 画一行带擦除高亮的歌词（**水平居中**于 `cx`）。
      *
+     * 传进来的 `paint` 若已设了 `shadowLayer`，它只随第 1 遍**整行**绘制生效；
+     * 第 2 / 3 遍是 clipRect 局部上色，会先清掉阴影，避免重影和裁切硬边。
+     *
      * @param text 歌词内容
      * @param cx 文字中心 x（跑马灯模式下忽略）
      * @param baseline 文字基线 y
@@ -110,9 +113,20 @@ object LyricWipeText {
             paint.setShadowLayer(glowRadius, 0f, 0f, glowColor)
         }
 
-        // 1) 整行暗色
+        // 1) 整行暗色 —— 这是**唯一**一次「整行」绘制，
+        //    外部自带的 shadowLayer（例如首页诗句的固定柔影）也在这里完整画一遍。
         paint.color = inactiveColor
         canvas.drawText(shown, x0, baseline, paint)
+
+        // 后面两遍只是用 clipRect 给已唱段**局部上色**，几何形状与第 1 遍完全相同。
+        // 若继续带着 shadowLayer，阴影会再叠一遍（明显发黑），
+        // 而且会被 clipRect 的上下边界切出一条硬边。
+        //
+        // 仪表歌词（glowRadius > 0）的光晕是本方法自己在上面设的，
+        // 三段都要保留，行为不变，所以这里只清「外部借来的」阴影。
+        if (glowRadius <= 0f) {
+            paint.clearShadowLayer()
+        }
 
         val f = fraction.coerceIn(0f, 1f)
         if (f <= 0f) {

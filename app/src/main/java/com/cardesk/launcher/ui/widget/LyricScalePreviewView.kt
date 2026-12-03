@@ -7,6 +7,7 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.view.View
 import com.cardesk.launcher.core.Skin
+import com.cardesk.launcher.core.media.CenterLyricPalette
 import com.cardesk.launcher.core.media.LyricAnchor
 import com.cardesk.launcher.core.media.LyricBlockLayout
 import com.cardesk.launcher.core.media.LyricLayout
@@ -79,15 +80,19 @@ class LyricScalePreviewView(context: Context) : View(context) {
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
 
-        // 底板：跟桌面卡片一样的「浮屿」底色，衬得住歌词。
+        // 底板：**固定深色**，不跟主题走。
+        //
+        // 日间主题的 `Skin.surface` 是半透明白，固定白 / 绿字压上去等于白底白字；
+        // 预览条又是用户调字号、行距时唯一能看的样本，必须日夜都读得清。
+        // 深色底 + 白绿字同时也和桌面夜间的观感一致。
         box.set(0f, 0f, w, h)
         val radius = 24f
         paint.style = Paint.Style.FILL
-        paint.color = Skin.surface
+        paint.color = CenterLyricPalette.PREVIEW_BACKDROP
         canvas.drawRoundRect(box, radius, radius, paint)
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = 1.4f
-        paint.color = Skin.NAV_STROKE
+        paint.color = CenterLyricPalette.PREVIEW_STROKE
         canvas.drawRoundRect(box, radius, radius, paint)
         paint.style = Paint.Style.FILL
 
@@ -143,7 +148,7 @@ class LyricScalePreviewView(context: Context) : View(context) {
                     Typeface.DEFAULT
                 }
                 paint.textSize = sizes[i]
-                paint.color = colorOf(lay.sizeTiers[i])
+                paint.color = colorOf(lay.sizeTiers[i], i == current)
                 canvas.drawText(clip(s, maxW), w / 2f, base[i], paint)
             }
         }
@@ -216,7 +221,7 @@ class LyricScalePreviewView(context: Context) : View(context) {
                 Typeface.DEFAULT
             }
             paint.textSize = sizes[i] * s
-            paint.color = colorOf(lay.sizeTiers[i])
+            paint.color = colorOf(lay.sizeTiers[i], i == lay.currentIndex)
             val x = x0 + (anchors[i].leftX - left) * s
             val y = y0 + (base[i] - top) * s
             canvas.drawText(clip(text, rowW[i] * s), x, y, paint)
@@ -230,12 +235,15 @@ class LyricScalePreviewView(context: Context) : View(context) {
         else -> ScenePage.LYRIC_FAR_SIZE
     }
 
-    /** 字号档 → 颜色（越靠近当前句越亮，跟桌面一致）。 */
-    private fun colorOf(tier: Int): Int = when (tier) {
-        LyricSizeTier.MAIN -> Skin.TEXT
-        LyricSizeTier.NEAR -> Skin.TEXT_SOFT
-        else -> Skin.TEXT_DIM
-    }
+    /**
+     * 字号档 → 固定颜色（跟桌面共用 [CenterLyricPalette]）。
+     *
+     * 预览条里当前句整行按「已唱」的翠绿画：擦除比例会随播放实时变，
+     * 设置页没法还原某一帧，直接给用户看绿 / 白两种固定色即可。
+     * 衬句按档位取柔白，和桌面一致。
+     */
+    private fun colorOf(tier: Int, current: Boolean): Int =
+        if (current) CenterLyricPalette.ACTIVE else CenterLyricPalette.colorOf(tier)
 
     /** 超宽时按末尾省略（跟桌面一致）。 */
     private fun clip(s: String, maxWidth: Float): String {
