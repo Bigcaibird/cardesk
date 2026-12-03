@@ -824,7 +824,17 @@ class MusicSessionTracker private constructor() {
             return
         }
         val pkg = rememberedMusicPkg()
-        if (pkg.isEmpty() || SessionChooser.isMediaCenter(pkg)) return
+        // 只有「开机 / 通知监听重连」这种**系统发起的恢复**才允许用媒体键叫醒播放器。
+        // 用户按媒体键走的是 [MainActivity] / [OemKeyReceiver] / 原车桥，
+        // 它们在没有会话时必须放行，不能借这条路把 App 拉起来（见 [MediaKeyPolicy]）。
+        if (!MediaKeyPolicy.shouldWakeOnBoot(
+                hasSession = controller != null,
+                rememberedPkg = pkg,
+                isCarAudio = SessionChooser.isMediaCenter(pkg),
+            )
+        ) {
+            return
+        }
         defaultWakeDone = true
         Logx.i(LogTags.MEDIA, "唤醒上次播放的音乐应用", "pkg" to pkg, "reason" to reason)
         sendOrderedMediaButton(pkg, KeyEvent.KEYCODE_MEDIA_PLAY)
@@ -1871,23 +1881,32 @@ class MusicSessionTracker private constructor() {
      * 幂等决策保证「最终状态 = 最后一次意图」，不会来回翻转。
      */
     private val mediaBridgeCommands = object : OfficialMediaBridge.Commands {
-        override fun send(action: String, source: String): Boolean {
+        override fun send(
+            action: String,
+            source: String,
+            origin: MediaKeyPolicy.Origin,
+            sourceAlive: Boolean,
+        ): Boolean {
+            val c = controller
+            val sessionForSource = c != null && c.packageName == source
             // 第128轮：**QQ 音乐车机版优先走广播通道**。
             // 它的会话是个「空壳」（metadata=null + state=0 + 没有 setCallback），
             // transportControls 发过去没人接 —— 第126轮踩过。
+            //
+            // 但必须先确认它**还活着**（有会话或广播样本）：来源切走 / 应用已退出后，
+            // 原车迟到的回调不能再把它拉起来（这一轮修的「按媒体键打开播放器」）。
             if (source == QqBroadcast.PACKAGE) {
                 val qqHandler = broadcastControl
-                if (qqHandler != null) {
+                if (qqHandler != null && (sessionForSource || sourceAlive)) {
                     val ok = runCatching { qqHandler(action) }.getOrDefault(false)
                     Logx.i(
                         LogTags.MEDIA, "OEM 方控回调走 QQ 广播通道",
-                        "action" to action, "source" to source, "ok" to ok,
+                        "action" to action, "source" to source, "origin" to origin.name, "ok" to ok,
                     )
                     return ok
                 }
             }
-            val c = controller
-            if (c != null && c.packageName == source) {
+            if (sessionForSource) {
                 return when (action) {
                     MediaButtonTransport.ACTION_PLAY -> setPlaying(true)
                     MediaButtonTransport.ACTION_PAUSE -> setPlaying(false)
@@ -1900,51 +1919,68 @@ class MusicSessionTracker private constructor() {
                     else -> false
                 }
             }
-            // —— 第126轮：来源不是当前会话（QQ 音乐那种「只有广播、没有会话」的）——
+            // —— 没有可控制的会话 ——
             //
-            // 真车现象：开了方控后，方向盘按下去**控制的还是爱趣听**。
-            // 原因是桥拿不到 QQ 音乐的会话 → 拿不到样本 → 原车不把方控交给我们。
-            // 第126轮桥已经能吃「广播合成」的样本了，所以这里要把方控动作
-            // **转给 QQ 音乐自己的三方协议**（`QqBroadcast.sendControl`），
-            // 否则原车把方控交给我们之后，按键又落进了空里。
-            val handler = broadcastControl
-            if (handler != null && source == QqBroadcast.PACKAGE) {
-                val ok = runCatching { handler(action) }.getOrDefault(false)
+            // 以前这里（第131轮）对 ACTION_PLAY **无条件**拉起目标播放器：
+            // 结果用户只是按了一下方向盘的播放键，桌面就被拽到台前，或者
+            // 车机自己把自带音源叫醒。这一轮把「谁有资格拉起播放器」收进
+            // [MediaKeyPolicy.shouldDispatchWithoutSession]：
+            //   - 普通媒体键 + 来源已死 → 不拉，放行给系统；
+            //   - 来源还活着 → 只发定向播放事件（不打开界面）；
+            //   - 用户主动选源 → 允许拉起。
+            if (action != MediaButtonTransport.ACTION_PLAY) {
                 Logx.i(
-                    LogTags.MEDIA, "OEM 方控回调走广播通道",
-                    "action" to action, "source" to source, "ok" to ok,
+                    LogTags.MEDIA, "OEM 方控回调已过期，忽略",
+                    "action" to action, "source" to source,
+                    "origin" to origin.name, "current" to (c?.packageName ?: ""),
                 )
-                return ok
+                return false
             }
-            // —— 第131轮：**没有会话时把目标播放器拉起来** ——
-            //
-            // 真车现象（用户报的）：没打开任何第三方播放器时按方向盘播放键，
-            // **打开的是爱趣听**（车机自带音源），而不是桌面选定的那个播放器。
-            //
-            // 原因就在这个分支以前的位置：目标播放器**没在运行** → 没有它的
-            // MediaSession → `controller == null` → 以前直接「已过期，忽略」，
-            // **按键落进了空里** → 原车只好自己把爱趣听拉起来。
-            //
-            // 现在：把目标播放器拉起来（让它自己开始播），方控才真的作用在它身上。
-            //
-            // 车机自带音源（爱趣听一类）**不由我们接管** —— 那是原车自己的 owner
-            // （见 MediaBridgePolicy 顶部的红线），保持原样。
-            if (action == MediaButtonTransport.ACTION_PLAY &&
-                PlayTarget.noSessionAction(source) == PlayTarget.NoSessionAction.SELECTED_SOURCE
-            ) {
-                val ok = launchMusicApp(source)
+            if (!MediaKeyPolicy.shouldDispatchWithoutSession(origin, sourceAlive)) {
                 Logx.i(
-                    LogTags.MEDIA, "OEM 方控回调：没有会话，拉起目标播放器",
-                    "action" to action, "source" to source, "ok" to ok,
+                    LogTags.MEDIA, "OEM 方控回调：没有活动会话，用户按键不拉起播放器",
+                    "action" to action, "source" to source, "origin" to origin.name,
+                    "current" to (c?.packageName ?: ""),
                 )
-                return ok
+                return false
             }
+            // 用户主动选源：支持广播协议的第三方音乐应用优先走它自己的协议（会自己拉起界面并开始播）；
+            // 其它三方播放器才用启动 Intent。车机自带音源仍然不由我们接管。
+            if (origin == MediaKeyPolicy.Origin.SOURCE_SELECTED) {
+                if (PlayTarget.isQqTarget(source)) {
+                    val qqHandler = broadcastControl
+                    if (qqHandler != null) {
+                        val ok = runCatching { qqHandler(MediaButtonTransport.ACTION_PLAY) }
+                            .getOrDefault(false)
+                        Logx.i(
+                            LogTags.MEDIA, "OEM 方控回调：用户选源，走广播协议拉起",
+                            "action" to action, "source" to source, "ok" to ok,
+                        )
+                        return ok
+                    }
+                }
+                if (PlayTarget.noSessionAction(source) == PlayTarget.NoSessionAction.SELECTED_SOURCE) {
+                    val ok = launchMusicApp(source)
+                    Logx.i(
+                        LogTags.MEDIA, "OEM 方控回调：用户选源，拉起目标播放器",
+                        "action" to action, "source" to source, "ok" to ok,
+                    )
+                    return ok
+                }
+                Logx.i(
+                    LogTags.MEDIA, "OEM 方控回调：用户选源但目标不由我们接管，忽略",
+                    "action" to action, "source" to source,
+                )
+                return false
+            }
+            // 来源还活着，只是暂时没有 controller（会话重建 / 第三方广播样本）：
+            // 定向叫醒它，**不打开界面**。
+            sendTargetedPlayEvent(source, "OEM 方控：有源无会话")
             Logx.i(
-                LogTags.MEDIA, "OEM 方控回调已过期，忽略",
-                "action" to action, "source" to source,
-                "current" to (c?.packageName ?: ""),
+                LogTags.MEDIA, "OEM 方控回调：有源无会话，定向播放",
+                "action" to action, "source" to source, "origin" to origin.name,
             )
-            return false
+            return true
         }
     }
 
@@ -2158,8 +2194,17 @@ class MusicSessionTracker private constructor() {
         return intentPlaying
     }
 
-    fun playPause() {
+    /** 当前可直接控制的会话包名；`null` = 没有会话（媒体键路径此时不应拉起 App）。 */
+    fun controllablePackage(): String? = controller?.packageName
+
+    fun playPause(source: String = "界面") {
         val c = controller
+        // 同一个按键会从「Activity / 有序广播 / 原车桥」几条路到达，
+        // 日志里必须能看出是谁发起的，否则真车排障只能靠猜。
+        Logx.i(
+            LogTags.MEDIA, "播放/暂停：收到",
+            "source" to source, "pkg" to (c?.packageName ?: ""), "hasSession" to (c != null),
+        )
         if (c == null) {
             playWithoutSession()
             return
