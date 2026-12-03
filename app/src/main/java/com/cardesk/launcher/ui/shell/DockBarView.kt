@@ -23,6 +23,7 @@ import com.cardesk.launcher.core.DockQuickApps
 import com.cardesk.launcher.core.Glass
 import com.cardesk.launcher.core.Prefs
 import com.cardesk.launcher.core.Skin
+import com.cardesk.launcher.core.dock.DockTempTextLayout
 import com.cardesk.launcher.core.log.LogTags
 import com.cardesk.launcher.core.log.Logx
 import com.cardesk.launcher.ui.anim.Motion
@@ -821,11 +822,10 @@ class DockBarView(context: Context) : View(context) {
     // ================================================================
 
     /**
-     * 主驾 / 副驾温区胶囊（画板 x845..1050 / x1166..1373，高 72、圆角 28）。
+     * 温区胶囊（画板 x845..1050 / x1166..1373，高 72、圆角 28）。
      *
-     * 内部：`−`（距左 15）· 温度（26 粗）与 `°`（13）居中 · 下方 11px「主驾 / 副驾」· `+`（距右 14）。
-     * 注意这三个数字都是**画板实测**：温度是 26 而不是旧版的 50，
-     * 因为新版把「加减」并进了胶囊内部，数字必须让位。
+     * 第 20 项起内部只保留：`−`（距左 16）· 放大后的温度（36 粗）+ `°`（17）严格居中 · `+`（距右 16）。
+     * 原来的分区文字已去掉，温度不再需要为其纵向让位；两端的 ± 命中区保持不变。
      */
     private fun drawTempPill(canvas: Canvas, left: Float, cy: Float, w: Float, passenger: Boolean) {
         val rect = RectF(left, cy - TEMP_PILL_H / 2f, left + w, cy + TEMP_PILL_H / 2f)
@@ -835,49 +835,49 @@ class DockBarView(context: Context) : View(context) {
         val value = if (passenger) state?.tempPassenger ?: 23.5f else state?.tempDriver ?: 23.5f
         val shown = formatTemp(value)
 
-        // —— 温度数字 + °（作为一组居中；放不下就等比缩小）——
-        val numSize = 26f
-        val degSize = 13f
+        // —— 温度数字 + °（作为一组严格居中；放不下就等比缩小）——
+        val numSize = DockTempTextLayout.NUMBER_TEXT_SIZE
+        val degSize = DockTempTextLayout.DEGREE_TEXT_SIZE
         text.textAlign = Paint.Align.LEFT
         text.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         text.textSize = numSize
         var numW = text.measureText(shown)
         text.textSize = degSize
         var degW = text.measureText("°")
-        var groupW = numW + degW
-        var k = 1f
+        val naturalGroupW = numW + degW
         // 数字区可用宽度 = 胶囊宽 − 两端各 56 的命中区 − 8 的呼吸位
         // （命中区不再围着加减键的圆心，而是从胶囊两端各切 56，见下面的 hit 赋值）。
-        val maxGroup = w - 2f * HIT_MIN - 8f
-        if (groupW > maxGroup && groupW > 0f) {
-            k = maxGroup / groupW
+        val maxGroup = DockTempTextLayout.maxTextWidth(w)
+        val k = DockTempTextLayout.scaleFor(naturalGroupW, maxGroup)
+        if (k < 1f) {
             text.textSize = numSize * k
             numW = text.measureText(shown)
             text.textSize = degSize * k
             degW = text.measureText("°")
-            groupW = numW + degW
         }
-        val startX = cx - groupW / 2f
+        // 最终字号下的字体盒（ascent 为负、descent 为正），用于垂直严格居中。
+        text.textSize = numSize * k
+        val fm = text.fontMetrics
+        val place = DockTempTextLayout.place(
+            centerX = cx,
+            centerY = cy,
+            numberWidth = numW,
+            degreeWidth = degW,
+            ascent = fm.ascent,
+            descent = fm.descent,
+            numberTextSize = numSize * k,
+        )
 
         val pulse = if (passenger) tempPassengerPulse.scale else tempDriverPulse.scale
         canvas.save()
         if (pulse != 1f) canvas.scale(pulse, pulse, cx, cy)
         text.textSize = numSize * k
         text.color = Skin.TEXT
-        // 数字基线：画板上数字 bbox 1004..1023、中心 1013.5（相对 1024 偏上 10.5），
-        // 26px 字的视觉中心大约在基线上方 9.5 ⇒ 基线落在 cy - 1。
-        canvas.drawText(shown, startX, cy - 1f, text)
+        canvas.drawText(shown, place.left, place.numberBaseline, text)
         text.textSize = degSize * k
         text.color = Skin.TEXT_SOFT
-        canvas.drawText("°", startX + numW, cy - 11f, text)
+        canvas.drawText("°", place.left + numW, place.degreeBaseline, text)
         canvas.restore()
-
-        // —— 主驾 / 副驾（11px 弱字，居中在数字下方）——
-        text.typeface = Typeface.DEFAULT
-        text.textSize = 14f
-        text.color = Skin.TEXT_DIM
-        text.textAlign = Paint.Align.CENTER
-        canvas.drawText(if (passenger) "副驾" else "主驾", cx, cy + 20f, text)
 
         // —— 加减键（画板：− 距左 14、+ 距右 17，统一取 16）——
         val minusCx = left + TEMP_ARROW_INSET
