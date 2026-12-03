@@ -12,6 +12,8 @@ import android.view.View
 import com.cardesk.launcher.core.Design
 import com.cardesk.launcher.core.Glass
 import com.cardesk.launcher.core.Skin
+import com.cardesk.launcher.core.StatusIconLayout
+import com.cardesk.launcher.core.SystemStatusPolicy
 import com.cardesk.launcher.core.WallpaperContrast
 import com.cardesk.launcher.core.log.LogTags
 import com.cardesk.launcher.core.log.Logx
@@ -290,6 +292,14 @@ class ShellStatusBar(context: Context) : View(context) {
         color = Skin.TEXT
         style = Paint.Style.FILL
     }
+
+    /** 热点设备数角标（右上角，右对齐）。 */
+    private val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Skin.TEXT
+        textSize = StatusIconLayout.BADGE_TEXT_SIZE
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        textAlign = Paint.Align.RIGHT
+    }
     private val locationPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Skin.TEXT_SOFT
         textSize = 17f
@@ -526,7 +536,8 @@ class ShellStatusBar(context: Context) : View(context) {
         // 之前这里是**四个固定图标**（蜂窝 / WiFi / 热点 / 蓝牙）无条件画出来，
         // 看上去永远是「全都连着」—— 这就是「图标显示不太准确」的根源。
         // 现在由 [SystemStatusPolicy] 决定画哪几个、几格、什么颜色：
-        // 连了 WiFi 就不画蜂窝、热点开着就不画 WiFi、蓝牙没开就不画蓝牙。
+        // 蜂窝**常显**（连了 WiFi 也照样画）；热点与 WiFi 互斥且热点优先
+        // （热点开着就不画 WiFi，未开热点且 WiFi 已连接才画 WiFi）；蓝牙没开就不画。
         for (slot in statusSlots) {
             drawIcon(canvas, x - ICON, cy - ICON / 2f, ICON) { drawStatusSlot(it, slot) }
             x -= ICON + ICON_GAP
@@ -694,44 +705,78 @@ class ShellStatusBar(context: Context) : View(context) {
     /**
      * 热点（[SystemStatusPolicy.Kind.HOTSPOT]）。
      *
-     * 开启的热点用**强调色**（原来就是 `ACCENT_LIGHT`，保持不变）。
+     * ## 形状（Phase 1 重画）
+     *
+     * 旧版是「中心圆点 + 两道同心弧」，与 WiFi 的「点 + 弧」几乎是同一个图形 ——
+     * 用户根本分不出哪个是 WiFi、哪个是热点。现在改成
+     * **竖着的小设备 + 只朝右的两道辐射弧**：WiFi 是「点在下方、弧朝上」，
+     * 热点是「设备在左、弧朝右」，轮廓完全不同。
+     *
+     * ## 强调色 / 角标
+     *
+     * 只有 [SystemStatusPolicy.Slot.clients] > 0（确实有设备连入）才用 `accentLight`，
+     * 并在右上角画设备数角标；只是「开着」或设备数读不到时用普通墨色、不画角标。
+     * 角标文案 / 字号 / 外框由 [StatusIconLayout] 计算（纯逻辑，单测钉死）。
+     *
+     * @param clients 已连接设备数；`-1` / `0` 不画角标
+     * @param emphasized 是否有设备连入（用强调色）
      */
-    private fun drawHotspot(canvas: Canvas, x: Float, y: Float, emphasized: Boolean) {
-        val c = Paint(iconFill)
-        // 第222轮：同 [drawBluetooth] —— 压在壁纸上的图标跟着壁纸明暗走。
-        c.color = if (emphasized) Skin.overlayTop.accentLight else Skin.overlayTop.faint
-        canvas.drawCircle(x + 13f, y + 13f, 4.5f, c)
-        val arc = Paint(iconPaint)
-        arc.color = c.color
-        arc.strokeWidth = 2.4f
-        tmp.set(x + 3f, y + 3f, x + 23f, y + 23f)
-        canvas.drawArc(tmp, 200f, 140f, false, arc)
-        tmp.set(x - 1f, y - 1f, x + 27f, y + 27f)
-        canvas.drawArc(tmp, 205f, 130f, false, arc)
+    private fun drawHotspot(
+        canvas: Canvas,
+        x: Float,
+        y: Float,
+        clients: Int,
+        emphasized: Boolean,
+    ) {
+        val color = if (emphasized) Skin.overlayTop.accentLight else Skin.overlayTop.text
+        val p = Paint(iconPaint).apply {
+            this.color = color
+            strokeWidth = 2.2f
+        }
+        // 机身：一个竖着的小设备（内部坐标 26×26）。
+        tmp.set(x + 2.4f, y + 11.4f, x + 10.8f, y + 23.8f)
+        canvas.drawRoundRect(tmp, 2.2f, 2.2f, p)
+        // 只朝右的两道辐射弧：设备在「发」信号。
+        tmp.set(x + 11.3f - 4.2f, y + 17.7f - 4.2f, x + 11.3f + 4.2f, y + 17.7f + 4.2f)
+        canvas.drawArc(tmp, -52f, 104f, false, p)
+        tmp.set(x + 11.3f - 7.4f, y + 17.7f - 7.4f, x + 11.3f + 7.4f, y + 17.7f + 7.4f)
+        canvas.drawArc(tmp, -52f, 104f, false, p)
+
+        val text = StatusIconLayout.hotspotBadgeText(clients) ?: return
+        badgePaint.textSize = StatusIconLayout.BADGE_TEXT_SIZE
+        badgePaint.color = color
+        val box = StatusIconLayout.hotspotBadgeBox(badgePaint.measureText(text))
+        canvas.drawText(text, x + box.right, y + box.bottom - badgePaint.descent(), badgePaint)
     }
 
     /**
      * WiFi（[SystemStatusPolicy.Kind.WIFI]）。
      *
-     * ## 分档
+     * ## 分档（Phase 1 修正）
      *
-     * - `level >= 0`：一个点 + `min(level, 3)` 段弧（**level 0 = 只有点**，没弧）；
+     * - `level >= 0`：一个点 + `level` 段弧（**0 格 = 只有点**，1..4 段弧）；
      * - `level == -1`（读不到）：只画点，**弱色** —— 不假装满格。
      *
-     * 参考工程在读不到时是按满格画的，我们不这么做（见 [SystemStatusPolicy] 的说明）。
+     * 旧实现只画 `min(level, 3)` 段、且弧心在图标上方（`13, 14`），
+     * 四格信号看起来还是三格、弧也没从圆点发散出去；现在弧心与圆点同在 `(13, 21)`，
+     * 四段弧的半径由 [StatusIconLayout] 之外的固定档位给出。
      */
     private fun drawWifi(canvas: Canvas, x: Float, y: Float, level: Int) {
         val known = level >= 0
         // 第222轮：同 [drawBluetooth]。
         val color = if (known) Skin.overlayTop.text else Skin.overlayTop.faint
-        val c = Paint(iconFill).apply { this.color = color }
-        canvas.drawCircle(x + 13f, y + 21f, 2.6f, c)
-        val arcCount = if (known) level.coerceIn(0, 3) else 0
-        val arc = Paint(iconPaint)
-        arc.color = color
+        val dot = Paint(iconFill).apply { this.color = color }
+        canvas.drawCircle(x + 13f, y + 21f, 2.6f, dot)
+
+        val arcCount = StatusIconLayout.wifiArcCount(level)
+        if (arcCount == 0) return
+        val arc = Paint(iconPaint).apply {
+            this.color = color
+            strokeWidth = 2.2f
+        }
         for (i in 0 until arcCount) {
-            val inset = 9f - i * 4.5f
-            tmp.set(x + inset, y + (10f - i * 4.5f), x + 26f - inset, y + (26f - i * 4.5f))
+            val r = 4.8f + i * 3.1f
+            tmp.set(x + 13f - r, y + 21f - r, x + 13f + r, y + 21f + r)
             canvas.drawArc(tmp, 225f, 90f, false, arc)
         }
     }
@@ -739,21 +784,48 @@ class ShellStatusBar(context: Context) : View(context) {
     /**
      * 蜂窝信号（[SystemStatusPolicy.Kind.CELLULAR]）。
      *
-     * - `level >= 0`：`level` 根亮条，其余是**弱色空条**；
-     * - `level == -1`（读不到）：四根全是弱色（不假装有信号）。
+     * 三种状态必须**一眼可分**（见 [SystemStatusPolicy.SignalState]）：
+     *
+     * - [SystemStatusPolicy.SignalState.NORMAL]：`level` 根亮条 + 其余弱色空条；
+     * - [SystemStatusPolicy.SignalState.NO_SIGNAL]：四根**实心弱条** + 一条斜线（飞行模式 / 无卡）；
+     * - [SystemStatusPolicy.SignalState.UNKNOWN]：四根**空心弱条**（读不到，不伪装成满格，
+     *   也不能跟「0 格」的实心弱条长得一样）。
      */
-    private fun drawCellular(canvas: Canvas, x: Float, y: Float, level: Int) {
-        val known = level >= 0
+    private fun drawCellular(
+        canvas: Canvas,
+        x: Float,
+        y: Float,
+        level: Int,
+        signal: SystemStatusPolicy.SignalState,
+    ) {
         // 第222轮：同 [drawBluetooth]。
         val on = Paint(iconFill).apply { color = Skin.overlayTop.text }
         val off = Paint(iconFill).apply { color = Skin.overlayTop.faint }
         for (i in 0..3) {
             val h = 6f + i * 5f
-            canvas.drawRoundRect(
-                RectF(x + i * 6.5f, y + 22f - h, x + i * 6.5f + 4f, y + 22f),
-                2f, 2f,
-                if (known && i < level) on else off,
-            )
+            val bar = RectF(x + i * 6.5f, y + 22f - h, x + i * 6.5f + 4f, y + 22f)
+            when (signal) {
+                SystemStatusPolicy.SignalState.NORMAL ->
+                    canvas.drawRoundRect(bar, 2f, 2f, if (i < level) on else off)
+                SystemStatusPolicy.SignalState.NO_SIGNAL ->
+                    canvas.drawRoundRect(bar, 2f, 2f, off)
+                SystemStatusPolicy.SignalState.UNKNOWN -> {
+                    // 内缩 0.6，让 1.2 的描边完整落在条内，看起来是「空心的四根」。
+                    val hollow = RectF(bar.left + 0.6f, bar.top + 0.6f, bar.right - 0.6f, bar.bottom - 0.6f)
+                    val stroke = Paint(iconPaint).apply {
+                        color = Skin.overlayTop.faint
+                        strokeWidth = 1.2f
+                    }
+                    canvas.drawRoundRect(hollow, 1.4f, 1.4f, stroke)
+                }
+            }
+        }
+        if (signal == SystemStatusPolicy.SignalState.NO_SIGNAL) {
+            val slash = Paint(iconPaint).apply {
+                color = Skin.overlayTop.text
+                strokeWidth = 2.2f
+            }
+            canvas.drawLine(x + 2f, y + 23.5f, x + 23.5f, y + 1.5f, slash)
         }
     }
 
@@ -769,11 +841,11 @@ class ShellStatusBar(context: Context) : View(context) {
     ) {
         when (slot.kind) {
             com.cardesk.launcher.core.SystemStatusPolicy.Kind.CELLULAR ->
-                drawCellular(canvas, 0f, 0f, slot.level)
+                drawCellular(canvas, 0f, 0f, slot.level, slot.signal)
             com.cardesk.launcher.core.SystemStatusPolicy.Kind.WIFI ->
                 drawWifi(canvas, 0f, 0f, slot.level)
             com.cardesk.launcher.core.SystemStatusPolicy.Kind.HOTSPOT ->
-                drawHotspot(canvas, 0f, 0f, slot.emphasized)
+                drawHotspot(canvas, 0f, 0f, slot.clients, slot.emphasized)
             com.cardesk.launcher.core.SystemStatusPolicy.Kind.BLUETOOTH ->
                 drawBluetooth(canvas, 0f, 0f, slot.emphasized)
         }
@@ -1073,8 +1145,14 @@ class ShellStatusBar(context: Context) : View(context) {
         /** 胶囊文案字号（第三百轮：17 → 14；第三百零二轮 ×1.36 → 19）。 */
         const val CHIP_TEXT_SIZE = 19f
 
-        /** 连接图标的边长（蓝牙 / 热点 / WiFi / 信号）。第三百轮：22 → 18；第三百零二轮 ×1.39 → 25。 */
-        const val ICON = 25f
+        /**
+         * 连接图标的边长（蓝牙 / 热点 / WiFi / 信号）。
+         * 第三百轮：22 → 18；第三百零二轮 ×1.39 → 25。
+         *
+         * Phase 1 起与 [StatusIconLayout] 同源（纯逻辑层，单测钉死），避免绘制与
+         * 角标/弧段计算各拿一份数字、改一处漏一处。
+         */
+        const val ICON = StatusIconLayout.ICON
 
         /**
          * 图标内部路径的基准尺寸（缩放用）。
@@ -1083,10 +1161,10 @@ class ShellStatusBar(context: Context) : View(context) {
          * 由 [drawIcon] 统一 `scale(size / ICON_BASE)` 缩放 ——
          * 基准值本身不能跟着缩，否则缩放会被抵消（图标反而变大）。
          */
-        const val ICON_BASE = 26f
+        const val ICON_BASE = StatusIconLayout.ICON_BASE
 
         /** 连接图标之间的距离。第三百轮：18 → 14；第三百零二轮微调 → 16。 */
-        const val ICON_GAP = 16f
+        const val ICON_GAP = StatusIconLayout.ICON_GAP
 
         /** 油量图标的边长（24×24 视觉框）。第三百轮：21 → 18；第三百零二轮 ×1.39 → 25。 */
         const val FUEL_ICON = 25f
