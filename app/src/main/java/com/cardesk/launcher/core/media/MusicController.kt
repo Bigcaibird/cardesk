@@ -7,6 +7,7 @@ import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import com.cardesk.launcher.core.log.LogTags
 import com.cardesk.launcher.core.log.Logx
 
@@ -2139,7 +2140,105 @@ class MusicController private constructor() {
 
     // ---------------------------------------------------------------- controls
 
-    fun playPause() = MusicSessionTracker.get().playPause()
+    /** 上一次媒体键**真正处理成功**的时间（两条路去重，见 [MediaKeyPolicy]）。 */
+    private var lastMediaKeyAt = 0L
+
+    fun playPause(source: String = "界面") = MusicSessionTracker.get().playPause(source)
+
+    /**
+     * 媒体键（85 / 旋钮）的**切换**入口。
+     *
+     * ## 必须遵守的红线
+     *
+     * 用户按媒体键时**绝不能**因为「没有会话」就把播放器拉起来 ——
+     * 那是 [playPause] 的 UI 语义（用户点了播放键），不是按键语义。
+     * 没有可控制对象时返回 `false`，让按键继续交给系统处理。
+     *
+     * 第三方音乐应用没有 MediaSession，但它的广播样本（[track]）在时，
+     * 仍然可以用它自己的三方协议切换。
+     *
+     * @param source 这条按键从哪来（Activity / 有序广播），只用于日志
+     * @return true = 已处理（消费掉这条按键）；false = 放行给系统
+     */
+    fun toggleFromMediaKey(source: String): Boolean {
+        val now = SystemClock.uptimeMillis()
+        // 同一次按下常从 Activity + 有序广播两条路到达：窗口内只认第一次。
+        if (MediaKeyPolicy.isDuplicate(now, lastMediaKeyAt)) {
+            Logx.d(LogTags.MEDIA, "媒体键：去重窗口内重复，吞掉", "source" to source)
+            return true
+        }
+        val tracker = MusicSessionTracker.get()
+        val pkg = tracker.controllablePackage()
+        if (pkg != null) {
+            lastMediaKeyAt = now
+            Logx.i(LogTags.MEDIA, "媒体键：切换当前会话", "source" to source, "pkg" to pkg)
+            tracker.playPause(source)
+            return true
+        }
+        // 第三方音乐应用没有会话，但广播样本还在 → 走它自己的协议切换。
+        val t = track
+        if (t?.pkg == QqBroadcast.PACKAGE) {
+            val action = if (t.playing) {
+                MediaButtonTransport.ACTION_PAUSE
+            } else {
+                MediaButtonTransport.ACTION_PLAY
+            }
+            val ok = sendQqControl(action)
+            if (ok) lastMediaKeyAt = now
+            Logx.i(
+                LogTags.MEDIA, "媒体键：第三方音乐应用广播切换",
+                "source" to source, "action" to action, "playing" to t.playing, "ok" to ok,
+            )
+            return ok
+        }
+        Logx.i(
+            LogTags.MEDIA, "媒体键：没有活动会话，放行（不拉起播放器）",
+            "source" to source,
+        )
+        return false
+    }
+
+    /**
+     * 媒体键（126 播放 / 127 暂停）的**绝对语义**入口。
+     *
+     * 与 [toggleFromMediaKey] 同一条红线：没有会话时不下发、不拉起播放器。
+     *
+     * @return 是否真的下发了控制命令
+     */
+    fun setPlayingFromMediaKey(desired: Boolean): Boolean {
+        val tracker = MusicSessionTracker.get()
+        val pkg = tracker.controllablePackage()
+        if (pkg == null) {
+            // 第三方音乐应用没有会话、但广播样本还在：它的绝对播放/暂停走自己的协议。
+            val t = track
+            if (t?.pkg == QqBroadcast.PACKAGE) {
+                val action = if (desired) {
+                    MediaButtonTransport.ACTION_PLAY
+                } else {
+                    MediaButtonTransport.ACTION_PAUSE
+                }
+                val ok = sendQqControl(action)
+                Logx.i(
+                    LogTags.MEDIA, "媒体键（绝对语义）：第三方音乐应用广播通道",
+                    "desired" to desired, "action" to action, "ok" to ok,
+                )
+                return ok
+            }
+            Logx.i(
+                LogTags.MEDIA, "媒体键（绝对语义）：没有活动会话，忽略",
+                "desired" to desired,
+            )
+            return false
+        }
+        val sent = tracker.setPlaying(desired)
+        Logx.i(
+            LogTags.MEDIA, "媒体键（绝对语义）：设置播放态",
+            "desired" to desired, "pkg" to pkg, "commandSent" to sent,
+        )
+        // **有会话就归我们**：即使已经是目标状态（`setPlaying` 返回 false = 没发命令），
+        // 这条按键也要消费掉，否则系统可能把它转给别的播放器。
+        return true
+    }
 
     /**
      * **幂等**设置播放态（第八十七轮）：`true` = 播放，`false` = 暂停。
