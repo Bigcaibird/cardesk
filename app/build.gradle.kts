@@ -10,6 +10,16 @@ plugins {
 // 注意：applicationId 只影响安装身份，Kotlin/Java 包名（namespace）保持 com.cardesk.launcher 不变。
 val pkgOverride = (project.findProperty("cardeskPackage") as String?)?.trim().orEmpty()
 
+// 平台签名密钥**不必**放在 worktree 里：可以用 -PcardeskPlatformKeyDir=<绝对路径>
+// 指到仓库外（例如 /Users/roy/Documents/desktopapp/cardesk/platform-key），
+// 这样本地构建不会在 `git status` 里留下 `platform-key` 软链/副本。
+// 不传时沿用仓库根目录的 `platform-key/`（.gitignore 已忽略）。
+val platformKeyFile = (project.findProperty("cardeskPlatformKeyDir") as String?)
+    ?.trim()
+    ?.takeIf { it.isNotEmpty() }
+    ?.let { rootProject.file(it).resolve("cardesk-platform.jks") }
+    ?: rootProject.file("platform-key/cardesk-platform.jks")
+
 // 第五十七轮：版本号的**唯一来源**是仓库根目录的 `version.properties`
 // （由 `tools/release.sh` 每次出包自动 +1，也可以手动 `gradle bumpVersion`）。
 // `-PcardeskVersionCode/-PcardeskVersionName` 仍可临时覆盖（调试用，不要提交）。
@@ -66,9 +76,8 @@ android {
     // 这样「拉下来就能编译」，而不是在配置阶段就炸。
     signingConfigs {
         create("platform") {
-            val keyFile = rootProject.file("platform-key/cardesk-platform.jks")
-            if (keyFile.exists()) {
-                storeFile = keyFile
+            if (platformKeyFile.exists()) {
+                storeFile = platformKeyFile
                 storePassword = "cardesk"
                 keyAlias = "cardesk"
                 keyPassword = "cardesk"
@@ -103,7 +112,7 @@ android {
             initWith(getByName("release"))
             val debuggableOverride = (project.findProperty("cardeskDebuggable") as String?)?.toBoolean() == true
             isDebuggable = debuggableOverride
-            signingConfig = if (rootProject.file("platform-key/cardesk-platform.jks").exists()) {
+            signingConfig = if (platformKeyFile.exists()) {
                 signingConfigs.getByName("platform")
             } else {
                 signingConfigs.getByName("debug")
