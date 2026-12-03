@@ -18,6 +18,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import com.cardesk.launcher.core.BottomCardOrder
@@ -42,6 +43,8 @@ import com.cardesk.launcher.core.log.Logx
 import com.cardesk.launcher.core.media.CoverAccent
 import com.cardesk.launcher.core.media.MediaSources
 import com.cardesk.launcher.core.media.MusicCardVisuals
+import com.cardesk.launcher.core.media.MusicTitleMarquee
+import com.cardesk.launcher.core.media.MusicTitleMarqueeState
 import com.cardesk.launcher.core.nav.AmapTrafficLight
 import com.cardesk.launcher.core.nav.DesktopGuide
 import com.cardesk.launcher.core.nav.LaneShape
@@ -50,6 +53,7 @@ import com.cardesk.launcher.core.nav.NavGuideText
 import com.cardesk.launcher.ui.anim.Motion
 import com.cardesk.launcher.ui.anim.MotionSpec
 import com.cardesk.launcher.ui.widget.BackgroundView
+import com.cardesk.launcher.ui.widget.TitleMarqueePainter
 import com.cardesk.launcher.vehicle.HvacState
 import com.cardesk.launcher.vehicle.TireOrder
 import com.cardesk.launcher.vehicle.VehicleInfo
@@ -120,6 +124,8 @@ class ScenePage(context: Context) : View(context) {
         set(value) {
             if (field == value) return
             field = value
+            // 切歌了：长歌名从左侧重新开始，不接着上一首的进度滚。
+            musicTitleMarquee.setText(value, marqueeNow())
             sceneDirty = true
         }
 
@@ -274,6 +280,32 @@ class ScenePage(context: Context) : View(context) {
     private var musicTextRight = 0f
 
     /**
+     * 歌名跑马灯状态。
+     *
+     * 首页音乐卡的歌名区域现在是**固定宽度**的：短歌名靠左，超长歌名在区域内
+     * 循环滚动。收藏心形 / 播放键只由卡片尺寸决定，不再被歌名长度推着走。
+     */
+    private val musicTitleMarquee = MusicTitleMarqueeState()
+
+    /** 当前歌名是否超宽（给单测看）。 */
+    private var musicTitleScrolling = false
+
+    /** 当前帧歌名的水平偏移（<= 0，给单测看）。 */
+    private var musicTitleOffset = 0f
+
+    /** 上一帧是否处于「attached + 可见」状态：从不可见恢复时把歌名拉回开头。 */
+    private var musicTitleWasVisible = false
+
+    /**
+     * 单测可替换的单调时钟（默认 [SystemClock.uptimeMillis]）。
+     *
+     * 只影响歌名跑马灯，不改变其他绘制逻辑。
+     */
+    var musicMarqueeClockForTest: (() -> Long)? = null
+
+    private fun marqueeNow(): Long = musicMarqueeClockForTest?.invoke() ?: SystemClock.uptimeMillis()
+
+    /**
      * 收藏按钮显不显示。
      *
      * 判据与导航页一致：[com.cardesk.launcher.core.media.MediaActions.capsOf]。
@@ -322,6 +354,12 @@ class ScenePage(context: Context) : View(context) {
 
     /** 音乐卡里歌名/歌手实际占位的右缘（第209轮：心形摆在它和播放键中间）。 */
     fun musicTextRightForTest(): Float = musicTextRight
+
+    /** 首页音乐卡歌名当前是否走马灯滚动。 */
+    fun musicTitleScrollingForTest(): Boolean = musicTitleScrolling
+
+    /** 首页音乐卡歌名当前帧的水平偏移（<= 0）。 */
+    fun musicTitleOffsetForTest(): Float = musicTitleOffset
 
     /** 收藏命中区是否存在。 */
     fun hasFavoriteHitForTest(): Boolean = hits.containsKey(FAVORITE_HIT_KEY)
@@ -1241,6 +1279,18 @@ class ScenePage(context: Context) : View(context) {
     init {
         refreshQuickApps()
         refreshQuickControls()
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        // 页面 GONE 时不会继续 onDraw；清掉标记，重新可见后的第一帧
+        // 会让歌名回到开头，而不是接着屏外的时间滚。
+        if (visibility != View.VISIBLE) musicTitleWasVisible = false
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility != View.VISIBLE) musicTitleWasVisible = false
     }
 
     override fun onAttachedToWindow() {
@@ -2922,33 +2972,20 @@ class ScenePage(context: Context) : View(context) {
             }
         }
 
-        // ④ 文本列
+        // ④ 文本列（固定宽度）
+        //
+        // 歌名区宽度只由卡片尺寸决定：`faqLeft` 从播放圆左缘往左量，
+        // 不再跟着歌名实际文字宽度走。短歌名靠左，超长歌名在区域内走马灯 ——
+        // 收藏心形 / 播放键的坐标因此恒定，不会被长歌名推到一起。
         val tx = cover.right + (12f * k).coerceAtLeast(8f)
         val ringR = MusicCardVisuals.ringRadius(MUSIC_RING_SIZE, MUSIC_RING_STROKE) * k
         val textColWMax = (bx - ringR - (10f * k).coerceAtLeast(6f) - tx).coerceAtLeast(24f)
 
-        text.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        text.textSize = (22f * k).coerceIn(15f, 22f)
-        val titleText = clipLabel(mediaTitle, textColWMax)
-        val titleW = text.measureText(titleText)
-        text.typeface = Typeface.DEFAULT
-        text.textSize = (14f * k).coerceIn(11f, 14f)
-        val artistText = clipLabel(mediaSubtitle, textColWMax)
-        val artistW = text.measureText(artistText)
-        val textEdge = tx + maxOf(titleW, artistW)
-
-        // ⑤ 收藏心形（极窄卡避免压住封面与标题）
+        // ⑤ 收藏心形：固定贴在播放圆左侧（只留一个清晰的间隙）
         val favSize = MUSIC_FAV_ICON_SIZE * k
         val favRightBound = bx - playR - MUSIC_FAV_GAP * k
         val favRect = if (favoriteSupported() && favRightBound - tx >= favSize + 36f) {
-            val leftBound = textEdge + MUSIC_FAV_TEXT_GAP * k
-            val avail = (favRightBound - leftBound).coerceAtLeast(0f)
-            val actual = minOf(favSize, avail)
-            val fl = (if (avail >= favSize * 0.6f) {
-                leftBound + (avail - actual) / 2f
-            } else {
-                favRightBound - favSize
-            }).coerceAtLeast(tx + 32f)
+            val fl = (favRightBound - favSize).coerceAtLeast(tx + 32f)
             val minTop = bodyTop + 2f
             val maxTop = (bodyBottom - favSize).coerceAtLeast(minTop)
             val ft = (by - favSize / 2f).coerceIn(minTop, maxTop)
@@ -2957,28 +2994,66 @@ class ScenePage(context: Context) : View(context) {
             null
         }
 
+        // 收藏心形左边留出文本列；没收藏时直接用播放环左侧的全部可用宽度。
         val textColW = if (favRect != null) {
-            minOf(textColWMax, favRect.left - MUSIC_FAV_TEXT_GAP * k - tx).coerceAtLeast(24f)
+            (favRect.left - MUSIC_FAV_TEXT_GAP * k - tx).coerceAtLeast(24f)
         } else {
             textColWMax
         }
+        musicTextRight = tx + textColW
 
         // 标题与副标题围绕封面中线对称排版
         text.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         text.textSize = (22f * k).coerceIn(15f, 22f)
         text.color = Skin.TEXT
-        val titleFinal = clipLabel(mediaTitle, textColW)
-        val titleWFinal = text.measureText(titleFinal)
-        canvas.drawText(titleFinal, tx, by - 5f, text)
+        val titleFullW = text.measureText(mediaTitle)
+        val titleScrolling = MusicTitleMarquee.needsScroll(titleFullW, textColW)
+        val now = marqueeNow()
+        // 首帧 / 切歌时锚定起点；同一首歌重复绘制不会把进度拉回开头。
+        musicTitleMarquee.setText(mediaTitle, now)
+        val visible = isShown && isAttachedToWindow
+        if (visible && !musicTitleWasVisible) {
+            // 页面从不可见恢复：重新让人读歌名开头，而不是接着屏外的时间跑。
+            musicTitleMarquee.reset(now)
+        }
+        musicTitleWasVisible = visible
+        val titleOffset = if (visible) {
+            musicTitleMarquee.offset(
+                nowMs = now,
+                textWidth = titleFullW,
+                viewportWidth = textColW,
+                gapPx = 48f * k,
+                speedPxPerSec = MusicTitleMarquee.SPEED_PX_PER_SEC * k,
+            )
+        } else {
+            0f
+        }
+        musicTitleScrolling = titleScrolling
+        musicTitleOffset = titleOffset
+        if (titleScrolling && visible) postInvalidateOnAnimation()
+
+        if (titleScrolling) {
+            TitleMarqueePainter.draw(
+                canvas = canvas,
+                text = mediaTitle,
+                paint = text,
+                left = tx,
+                baseline = by - 5f,
+                viewportWidth = textColW,
+                offset = titleOffset,
+                gapPx = 48f * k,
+                clipTop = by - 38f * k,
+                clipBottom = by + 4f * k,
+            )
+        } else {
+            canvas.drawText(mediaTitle, tx, by - 5f, text)
+        }
 
         text.typeface = Typeface.DEFAULT
         text.textSize = (14f * k).coerceIn(11f, 14f)
         text.color = Skin.TEXT_SOFT
         val artistFinal = clipLabel(mediaSubtitle, textColW)
-        val artistWFinal = text.measureText(artistFinal)
         canvas.drawText(artistFinal, tx, by + 19f, text)
-
-        musicTextRight = tx + maxOf(titleWFinal, artistWFinal)
 
         // ⑥ 收藏心形
         favRect?.let { r ->
@@ -5631,12 +5706,13 @@ class ScenePage(context: Context) : View(context) {
         const val MUSIC_FAV_ICON_SIZE = 52f
 
         /**
-         * 收藏心形与**播放键圆**之间的**最小**间隙（设计坐标）。
+         * 收藏心形与**播放键圆**之间的固定间隙（设计坐标）。
          *
-         * 第209轮起心形不再贴着播放键，而是摆在歌名和播放键**中间**；
-         * 这个值只是**兜底** —— 万一空间不够，至少别和播放键圆碰上。
+         * 第209轮起心形摆在歌名和播放键**中间**；为了不让长歌名把心形推向
+         * 播放键，第211轮改成**固定间隙**：心形位置只由播放圆决定，
+         * 不再参与「文字宽度 → 心形位置」的计算，也不再有「空间不够就贴过去」的兜底。
          */
-        const val MUSIC_FAV_GAP = 6f
+        const val MUSIC_FAV_GAP = 24f
 
         /**
          * 收藏心形与**歌名文本列**之间的**最小**间隙（设计坐标）。

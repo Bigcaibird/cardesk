@@ -898,6 +898,9 @@ class NavPage(context: Context, private val pal: Palette) : FrameLayout(context)
     /** 第207轮：给单测开的观察口（见 [favoriteBtnForTest]）。 */
     fun playModeBtnForTest(): ImageView? = playModeBtn
 
+    /** 给单测开的观察口：组合卡歌名（固定宽度跑马灯）。 */
+    fun titleViewForTest(): TextView? = if (::titleText.isInitialized) titleText else null
+
     private lateinit var progressFill: NavProgressFillView
     private lateinit var progressHost: FrameLayout
     private lateinit var pipDivider: PipDividerView
@@ -1367,10 +1370,18 @@ class NavPage(context: Context, private val pal: Palette) : FrameLayout(context)
         coverNote.visibility = if (artwork == null) View.VISIBLE else View.GONE
 
         //
-        // `maxLines="1"` + `ellipsize="end"` —— 长歌名 / 长歌手名截断成省略号。
-        titleText = Ui.text(context, trackTitle, COMBINED_TITLE_SIZE, cardPal.text, bold = true).apply {
+        // 歌名用固定宽度的 [MarqueeTextView]：短名靠左，超长名在列宽内循环滚动，
+        // 不再用省略号截断；右侧收藏 / 播放模式按钮的坐标始终不变。
+        titleText = com.cardesk.launcher.ui.widget.MarqueeTextView(context).apply {
+            text = trackTitle
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, COMBINED_TITLE_SIZE)
+            setTextColor(cardPal.text)
+            includeFontPadding = false
+            typeface = android.graphics.Typeface.create(
+                android.graphics.Typeface.DEFAULT,
+                android.graphics.Typeface.BOLD,
+            )
             maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
         }
         combinedCard.addView(titleText, absIn(COMBINED_META_X, COMBINED_TITLE_TOP, -1, 48, pad))
         // 画板：副标题是 **textFaint**（比来源行那档 textDim 更弱），不是 textDim。
