@@ -717,6 +717,14 @@ object Diagnostics {
             }
         }.onFailure { sb.append("氛围灯状态读取失败: ").append(it.message).append('\n') }
 
+        // 自动 ADB（修复 2.0.16-preview「自动 ADB 无效，需手动开启」）：
+        // 这一段是下一次真车诊断包判断「到底有没有执行、卡在哪一段」的依据。
+        // 旧包里一条 ADB 记录都没有 —— 用户是去原生开发者选项里手动开的，CarDesk 全程不知情。
+        sb.append("\n---- 自动 ADB ----\n")
+        runCatching {
+            sb.append(com.cardesk.launcher.core.AdbAutoStart.describe(app))
+        }.onFailure { sb.append("自动 ADB 状态读取失败: ").append(it.message).append('\n') }
+
         sb.append("\n---- 设置全量键值（SharedPreferences: cardesk）----\n")
         runCatching {
             val sp = app.getSharedPreferences("cardesk", Context.MODE_PRIVATE)

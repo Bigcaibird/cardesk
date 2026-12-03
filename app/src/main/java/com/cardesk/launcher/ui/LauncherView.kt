@@ -1011,6 +1011,13 @@ class LauncherView(context: Context) : FrameLayout(context) {
         runCatching {
             com.cardesk.launcher.core.HotspotController.applyAutoStart(context, "桌面启动")
         }.onFailure { Logx.w(LogTags.SYS, "桌面启动自动热点失败", it) }
+        // 自动 ADB（修复 2.0.16-preview「自动 ADB 无效，需手动开启」）：
+        // 和上面几个自启一样，桌面冷启动补一次 —— 这台车机冷启动不发 `BOOT_COMPLETED`，
+        // 只挂开机广播等于永远不执行。两个入口共用同一份落盘记录与冷却，
+        // 一次开机只会真的开一次，不会反复切 USB 功能位。
+        runCatching {
+            com.cardesk.launcher.core.AdbAutoStart.apply(context, com.cardesk.launcher.core.AdbAutoStart.TRIGGER_DESKTOP)
+        }.onFailure { Logx.w(LogTags.SYS, "桌面启动自动 ADB 失败", it) }
         VehicleController.addObserver(vehicleObserver)
         // 360 状态回调：只做三件事 ——
         // 刷新导航栏 360 图标、标记「本桌面开启」、按设置切视角；
