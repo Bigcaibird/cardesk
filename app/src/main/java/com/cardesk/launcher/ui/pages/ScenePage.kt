@@ -3956,14 +3956,28 @@ class ScenePage(context: Context) : View(context) {
         val targetH = if (carStatusCardCompact) cardH else CAR_STATUS_CARD_H
         val defaultLeft = rightEnd - CAR_STATUS_CARD_RIGHT_INSET - targetW
         val defaultTop = if (carStatusCardCompact) (cardTop - 8f - targetH) else CAR_STATUS_CARD_TOP
-        val rawLeft = if (dragCarStatus) dragCarStatusX else if (carStatusCardPosX >= 0f) carStatusCardPosX else defaultLeft
-        val rawTop = if (dragCarStatus) dragCarStatusY else if (carStatusCardPosY >= 0f) carStatusCardPosY else defaultTop
-        val clampedLeft = rawLeft.coerceIn(left, (rightEnd - targetW).coerceAtLeast(left))
-        val clampedTop = rawTop.coerceIn(84f, (cardTop - 8f - targetH).coerceAtLeast(84f))
+        // 拖拽中沿用统一状态：与普通自由卡一样跟手，且**不再** clamp 到卡行上方，
+        // 否则 380 高的卡向下拖时会被 415 的旧上限卡住，看着像“拖不动”。
+        val isDraggingCar =
+            dragId == com.cardesk.launcher.core.CardLayout.CAR_STATUS && dragFreeCard
+        val rawLeft =
+            if (isDraggingCar) dragFreeX else if (carStatusCardPosX >= 0f) carStatusCardPosX else defaultLeft
+        val rawTop =
+            if (isDraggingCar) dragFreeY else if (carStatusCardPosY >= 0f) carStatusCardPosY else defaultTop
+        val clampedLeft = com.cardesk.launcher.core.CardDragTarget.clampX(rawLeft, targetW, left, rightEnd)
+        val maxTop = com.cardesk.launcher.core.CardDragTarget.maxFreeTop(cardTop, targetH)
+        val clampedTop = if (isDraggingCar) {
+            rawTop.coerceAtLeast(com.cardesk.launcher.core.CardDragTarget.FREE_TOP_MIN)
+        } else {
+            rawTop.coerceIn(
+                com.cardesk.launcher.core.CardDragTarget.FREE_TOP_MIN,
+                maxTop.coerceAtLeast(com.cardesk.launcher.core.CardDragTarget.FREE_TOP_MIN),
+            )
+        }
         val r = RectF(clampedLeft, clampedTop, clampedLeft + targetW, clampedTop + targetH)
         // 整卡可点：点开「车辆状态」面板。
-        val cardPressed = if (dragCarStatus) false else beginPress(canvas, CAR_STATUS_CARD_HIT_KEY, r)
-        val liftingCarStatus = dragCarStatus && dragLift > 0f
+        val cardPressed = if (isDraggingCar) false else beginPress(canvas, CAR_STATUS_CARD_HIT_KEY, r)
+        val liftingCarStatus = isDraggingCar && dragLift > 0f
         if (liftingCarStatus) {
             canvas.save()
             val s = 1f + (MotionSpec.STATE_BUMP - 1f) * dragLift
@@ -3974,7 +3988,7 @@ class ScenePage(context: Context) : View(context) {
 
         if (carStatusCardCompact) {
             drawCarStatusCardCompact(canvas, r, effDoors, hood, effTrunk, i)
-            if (dragCarStatus) drawDragOutline(canvas, r)
+            if (isDraggingCar) drawDragOutline(canvas, r)
             if (liftingCarStatus) canvas.restore()
             if (cardPressed) canvas.restore()
             return
@@ -4053,7 +4067,7 @@ class ScenePage(context: Context) : View(context) {
 
         lastCarImageRect = RectF(imageRect)
         drawTireBesideWheels(canvas, r, imageRect, i)
-        if (dragCarStatus) drawDragOutline(canvas, r)
+        if (isDraggingCar) drawDragOutline(canvas, r)
         if (liftingCarStatus) canvas.restore()
         if (cardPressed) canvas.restore()
     }
@@ -4910,12 +4924,9 @@ class ScenePage(context: Context) : View(context) {
     /** 跟手位移（设计坐标 px，负=左滑/下一首）。 */
     private var musicSwipeOffset = 0f
     private var downCarStatusCard = false
-    private var dragCarStatus = false
-    private var dragCarStatusStartX = 0f
-    private var dragCarStatusStartY = 0f
-    private var dragCarStatusX = 0f
-    private var dragCarStatusY = 0f
     private var dragFreeCard = false
+    /** 进入底部行时的手指 y —— 出行按相对抬升判定，不跟绝对坐标打架。 */
+    private var dragRowAnchorY = 0f
     private var dragFreeStartX = 0f
     private var dragFreeStartY = 0f
     private var dragFreeX = 0f
@@ -4934,27 +4945,6 @@ class ScenePage(context: Context) : View(context) {
     //
     // 保留的只是「不抢手势」：空白处的按下不再做轴向判定，直接走点击命中。
 
-    /** 命中测试：按卡片矩形找离 x 最近的卡（拖拽排序用）。 */
-    private fun cardIndexAt(x: Float, bounds: List<Pair<Float, Float>>): Int {
-        for (i in bounds.indices) {
-            val (l, r) = bounds[i]
-            if (x in l..r) return i
-        }
-        if (bounds.isEmpty()) return -1
-        var best = 0
-        var bestDist = Float.MAX_VALUE
-        for (i in bounds.indices) {
-            val (l, r) = bounds[i]
-            val c = (l + r) / 2f
-            val d = kotlin.math.abs(x - c)
-            if (d < bestDist) {
-                bestDist = d
-                best = i
-            }
-        }
-        return best
-    }
-
     /** 把可见卡的顺序 [visibleOrder] 写回完整布局；隐藏卡按原相对顺序追加到末尾。 */
     private fun reorderVisible(
         layout: List<com.cardesk.launcher.core.CardLayout.Slot>,
@@ -4967,55 +4957,172 @@ class ScenePage(context: Context) : View(context) {
         return com.cardesk.launcher.core.CardLayout.normalize(out)
     }
 
-    private val longPressRunnable = Runnable {
-        if (downCarStatusCard) {
-            val r = hits[CAR_STATUS_CARD_HIT_KEY] ?: return@Runnable
-            longPressFired = true
-            dragCarStatus = true
-            dragGrabX = downX
-            dragGrabY = downY
-            dragCarStatusStartX = r.left
-            dragCarStatusStartY = r.top
-            dragCarStatusX = r.left
-            dragCarStatusY = r.top
-            animateDragLift(true)
-            endPress()
-            parent?.requestDisallowInterceptTouchEvent(true)
-            Logx.event(LogTags.SCENE, "车况卡长按开始拖拽", "x" to downX, "y" to downY)
-            invalidate()
-            return@Runnable
+    /** 自由摆放时卡片的高度（车况卡展开态比普通卡高）。 */
+    private fun freeCardHeight(id: String): Float =
+        if (id == com.cardesk.launcher.core.CardLayout.CAR_STATUS) {
+            if (carStatusCardCompact) cardH else CAR_STATUS_CARD_H
+        } else {
+            cardH
         }
-        val id = downCardId ?: return@Runnable
+
+    /** 行内插入下标：排除被拖的卡和车况卡，按其余槽的中心算。 */
+    private fun rowIndexAt(id: String, x: Float): Int {
+        val others = layoutBottomCards()
+            .filterKeys { it != id && it != com.cardesk.launcher.core.CardLayout.CAR_STATUS }
+            .values.map { it.left to it.right }
+        return com.cardesk.launcher.core.CardDragTarget.insertionIndex(x, others)
+    }
+
+    /** 把普通卡按 [idx] 写回底排顺序。 */
+    private fun applyRowOrder(id: String, idx: Int) {
+        // visible 槽位必须整体参与重排：自由卡不在 layoutBottomCards() 里，
+        // 但 reorderVisible 只保留 order 中出现的槽位，漏掉它们会被 normalize
+        // 按默认尺寸/显隐补回（trip1 掉档、quick 直接消失）。
+        val current = cardLayout.filter { it.visible }.map { it.id }
+            .filter { it != com.cardesk.launcher.core.CardLayout.CAR_STATUS }
+        val rowIds = layoutBottomCards().keys
+            .filter { it != id && it != com.cardesk.launcher.core.CardLayout.CAR_STATUS }
+            .toList()
+        val order = current.filter { it != id }.toMutableList()
+        // idx 只数行内卡；自由卡在 visible 列表里穿插，直接拿 idx 当下标会错位。
+        // 因此找第 idx 个行内卡做锚点：插到它前面，尾部则插到最后一个行内卡之后。
+        val insertAt = when {
+            rowIds.isEmpty() -> order.size
+            idx <= 0 -> order.indexOf(rowIds.first())
+            idx >= rowIds.size -> order.indexOf(rowIds.last()) + 1
+            else -> order.indexOf(rowIds[idx])
+        }.let { if (it < 0) order.size else it }
+        order.add(insertAt.coerceIn(0, order.size), id)
+        if (current == order) return
+        cardLayout = reorderVisible(cardLayout, order)
+    }
+
+    /** 车况卡落入底部行：写槽位并立即持久化（防 refresh 用旧值覆盖）。 */
+    private fun persistCarStatusRow(x: Float) {
+        val idx = rowIndexAt(com.cardesk.launcher.core.CardLayout.CAR_STATUS, x)
+        carStatusBottomIndex = idx
+        carStatusInBottomRow = true
+        onCarStatusRowChanged?.invoke(true, idx)
+    }
+
+    /** 把正在拖的卡并入底部行（车况卡与普通卡同一入口）。 */
+    private fun enterBottomRow(id: String, x: Float, y: Float) {
+        val idx = rowIndexAt(id, x)
+        dragFreeCard = false
+        dragRowAnchorY = y
+        dragGrabX = x
+        dragDx = 0f
+        dragMoved = true
+        if (id == com.cardesk.launcher.core.CardLayout.CAR_STATUS) {
+            carStatusBottomIndex = idx
+            carStatusInBottomRow = true
+            onCarStatusRowChanged?.invoke(true, idx)
+            Logx.event(LogTags.SCENE, "车况卡落入底部行", "index" to idx)
+        } else {
+            if (freeCardPos.remove(id) != null) {
+                onCardFreePosChanged?.invoke(freeCardPos.toMap())
+            }
+            applyRowOrder(id, idx)
+            Logx.event(LogTags.SCENE, "卡片并入底部行", "card" to id, "index" to idx)
+        }
+        invalidate()
+    }
+
+    /** 松手/取消：行内落槽；自由位若仍压着卡行则回退入行，不硬塞到上方。 */
+    private fun settleCardDrag(id: String, x: Float, y: Float) {
+        val wasFree = dragFreeCard
+        val moved = dragMoved
+        dragId = null
+        dragFreeCard = false
+        dragMoved = false
+        animateDragLift(false)
+        parent?.requestDisallowInterceptTouchEvent(false)
+        if (!moved) return
+        if (!wasFree) {
+            if (id == com.cardesk.launcher.core.CardLayout.CAR_STATUS) {
+                persistCarStatusRow(x)
+            } else {
+                applyRowOrder(id, rowIndexAt(id, x))
+                layoutStore?.save(cardLayout)
+                onCardLayoutChanged?.invoke(cardLayout)
+            }
+            return
+        }
+        val placed = com.cardesk.launcher.core.CardDragTarget.freeTopOrNull(
+            dragFreeY,
+            cardTop,
+            freeCardHeight(id),
+        )
+        if (placed == null) {
+            enterBottomRow(id, x, y)
+            if (id != com.cardesk.launcher.core.CardLayout.CAR_STATUS) {
+                layoutStore?.save(cardLayout)
+                onCardLayoutChanged?.invoke(cardLayout)
+            }
+            return
+        }
+        val finalX = com.cardesk.launcher.core.CardDragTarget.clampX(
+            dragFreeX,
+            freeCardWidth(id),
+            left,
+            rightEnd,
+        )
+        if (id == com.cardesk.launcher.core.CardLayout.CAR_STATUS) {
+            carStatusCardPosX = finalX
+            carStatusCardPosY = placed
+            onCarStatusCardMoved?.invoke(finalX, placed)
+            Logx.event(LogTags.SCENE, "车况卡拖拽结束", "x" to finalX, "y" to placed)
+        } else {
+            freeCardPos[id] = finalX to placed
+            onCardFreePosChanged?.invoke(freeCardPos.toMap())
+        }
+    }
+
+    /** 长按后进入拖拽：车况卡和普通卡走同一套状态。 */
+    private fun beginCardDrag(id: String) {
         longPressFired = true
         dragId = id
         dragMoved = false
         dragGrabX = downX
         dragGrabY = downY
         dragDx = 0f
-        if (id in freeCardPos) {
-            val rect = cardRects[id]
-            dragFreeCard = true
+        dragRowAnchorY = downY
+        val inRow = if (id == com.cardesk.launcher.core.CardLayout.CAR_STATUS) {
+            carStatusInBottomRow
+        } else {
+            id !in freeCardPos
+        }
+        dragFreeCard = !inRow
+        if (dragFreeCard) {
+            val rect = if (id == com.cardesk.launcher.core.CardLayout.CAR_STATUS) {
+                hits[CAR_STATUS_CARD_HIT_KEY]
+            } else {
+                cardRects[id]
+            }
             dragFreeStartX = rect?.left ?: (downX - freeCardWidth(id) / 2f)
-            dragFreeStartY = rect?.top ?: (downY - cardH / 2f)
+            dragFreeStartY = rect?.top ?: (downY - freeCardHeight(id) / 2f)
             dragFreeX = dragFreeStartX
             dragFreeY = dragFreeStartY
-        } else {
-            dragFreeCard = false
         }
-        // 卡片被拎起来了 —— 放大一点，让人看出「拿起来了」。
         animateDragLift(true)
-        // 拖拽接管了这只手 —— 按压反馈收掉，别让被按的那块一直缩着。
         endPress()
         parent?.requestDisallowInterceptTouchEvent(true)
-        // 排障场景：「底部卡片拖不动」——长按是否真的进入了拖拽态。
         Logx.event(
             LogTags.SCENE,
             "底部卡片长按开始拖拽",
             "card" to id,
             "x" to downX,
             "y" to downY,
+            "free" to dragFreeCard,
         )
         invalidate()
+    }
+
+    private val longPressRunnable = Runnable {
+        val id = downCardId
+            ?: if (downCarStatusCard) com.cardesk.launcher.core.CardLayout.CAR_STATUS else null
+        if (id == null) return@Runnable
+        beginCardDrag(id)
     }
 
     private fun clipLabel(s: String, max: Float): String {
@@ -5035,9 +5142,8 @@ class ScenePage(context: Context) : View(context) {
                 downY = y
                 longPressFired = false
                 dragId = null
-                dragCarStatus = false
                 dragFreeCard = false
-                dragFreeCard = false
+                dragRowAnchorY = y
                 dragDx = 0f
                 // 第326轮：按下点落在音乐卡上才布防「单指横滑切歌」。
                 musicSwipeArmed = hits["musicCard"]?.contains(x, y) == true
@@ -5067,7 +5173,6 @@ class ScenePage(context: Context) : View(context) {
                         downCardId = null
                         downCarStatusCard = false
                         dragId = null
-                        dragCarStatus = false
                         dragFreeCard = false
                         animateDragLift(false)
                         endPress()
@@ -5080,105 +5185,55 @@ class ScenePage(context: Context) : View(context) {
                     invalidate()
                     return true
                 }
-                if (dragCarStatus) {
-                    dragCarStatusX = dragCarStatusStartX + (x - dragGrabX)
-                    dragCarStatusY = dragCarStatusStartY + (y - dragGrabY)
-                    val targetH = if (carStatusCardCompact) cardH else CAR_STATUS_CARD_H
-                    // 拖入底部卡片行区域：手指进入热区或卡片主体跨入底部行即并入底部排布
-                    if (y >= cardTop - 50f || dragCarStatusY + targetH * 0.65f >= cardTop) {
-                        val bounds = cardRects.entries.map { it.value.left to it.value.right }
-                        val hover = cardIndexAt(x, bounds).coerceIn(0, bounds.size)
-                        carStatusInBottomRow = true
-                        carStatusBottomIndex = hover
-                        dragCarStatus = false
-                        dragId = com.cardesk.launcher.core.CardLayout.CAR_STATUS
-                        dragGrabX = x
-                        dragDx = 0f
-                        dragMoved = true
-                    }
-                    invalidate()
-                    return true
-                }
                 val id = dragId
                 if (id != null && dragFreeCard) {
                     dragFreeX = dragFreeStartX + (x - dragGrabX)
                     dragFreeY = dragFreeStartY + (y - dragGrabY)
                     dragMoved = true
-                    if (y >= cardTop - 50f || dragFreeY + cardH * 0.65f >= cardTop) {
-                        freeCardPos.remove(id)
-                        onCardFreePosChanged?.invoke(freeCardPos.toMap())
-                        dragFreeCard = false
-                        dragGrabX = x
-                        dragDx = 0f
+                    // 入行只看手指：车况卡和普通卡同一阈值，不再让“卡片主体跨入”
+                    // 在手指还离卡行很远时抢先触发（那正是入行/出行两套坐标系打架的根因）。
+                    if (com.cardesk.launcher.core.CardDragTarget.wantsRow(y, cardTop)) {
+                        enterBottomRow(id, x, y)
                     }
                     invalidate()
                     return true
                 }
                 if (id != null) {
-                    // 车况卡从底部行拖出回到上方区域（留足滞回带，避免松手微抖弹回原位）
-                    if (id == com.cardesk.launcher.core.CardLayout.CAR_STATUS && y < cardTop - 130f) {
-                        val prevRect = cardRects[id]
-                        carStatusInBottomRow = false
-                        carStatusBottomIndex = -1
-                        onCarStatusRowChanged?.invoke(false, -1)
-                        dragId = null
-                        dragCarStatus = true
-                        dragGrabX = x
-                        dragGrabY = y
-                        dragCarStatusStartX = x - CAR_STATUS_CARD_W / 2f
-                        dragCarStatusStartY = y - cardH / 2f
-                        dragCarStatusX = dragCarStatusStartX
-                        dragCarStatusY = dragCarStatusStartY
-                        dragMoved = false
-                        invalidate()
-                        return true
-                    }
-                    // 普通底排卡片拖出底部行 → 转为首页全屏自由摆放
-                    if (id != com.cardesk.launcher.core.CardLayout.CAR_STATUS && y < cardTop - 110f) {
-                        val w = freeCardWidth(id)
+                    // 出行按“相对入行点抬起”判定，并要求高出入行热区一段，
+                    // 否则在热区边缘会立刻又入行，形成来回弹跳。
+                    if (com.cardesk.launcher.core.CardDragTarget.leavesRow(y, dragRowAnchorY, cardTop)) {
                         dragFreeCard = true
                         dragGrabX = x
                         dragGrabY = y
-                        dragFreeStartX = x - w / 2f
-                        dragFreeStartY = y - cardH / 2f
+                        dragFreeStartX = x - freeCardWidth(id) / 2f
+                        dragFreeStartY = cardTop + (y - dragRowAnchorY)
                         dragFreeX = dragFreeStartX
                         dragFreeY = dragFreeStartY
-                        freeCardPos[id] = dragFreeX to dragFreeY
                         dragMoved = true
+                        if (id == com.cardesk.launcher.core.CardLayout.CAR_STATUS) {
+                            carStatusInBottomRow = false
+                            carStatusBottomIndex = -1
+                            onCarStatusRowChanged?.invoke(false, -1)
+                            Logx.event(LogTags.SCENE, "车况卡拖出底部行", "y" to y)
+                        } else {
+                            freeCardPos[id] = dragFreeX to dragFreeY
+                            onCardFreePosChanged?.invoke(freeCardPos.toMap())
+                        }
                         invalidate()
                         return true
                     }
                     dragDx = x - dragGrabX
-                    val bounds = cardRects.entries.map { it.value.left to it.value.right }
-                    val hover = cardIndexAt(x, bounds)
-                    if (hover >= 0) {
-                        val visibleIds = cardRects.keys.toList()
-                        val current = visibleIds.indexOf(id)
-                        if (current >= 0 && hover != current) {
-                            if (id == com.cardesk.launcher.core.CardLayout.CAR_STATUS) {
-                                carStatusBottomIndex = hover.coerceIn(0, visibleIds.size - 1)
-                                dragMoved = true
-                            } else {
-                                val reordered = visibleIds
-                                    .filterNot { it == com.cardesk.launcher.core.CardLayout.CAR_STATUS }
-                                    .toMutableList()
-                                val targetIdx = hover.coerceIn(0, reordered.size - 1)
-                                val curIdx = reordered.indexOf(id)
-                                if (curIdx >= 0 && targetIdx != curIdx) {
-                                    reordered.add(targetIdx, reordered.removeAt(curIdx))
-                                    cardLayout = reorderVisible(cardLayout, reordered)
-                                    dragMoved = true
-                                }
-                            }
-                            Logx.d(
-                                LogTags.SCENE,
-                                "底部卡片拖拽经过位置",
-                                "card" to id,
-                                "from" to current,
-                                "to" to hover,
-                            )
-                            invalidate()
+                    val idx = rowIndexAt(id, x)
+                    if (id == com.cardesk.launcher.core.CardLayout.CAR_STATUS) {
+                        if (idx != carStatusBottomIndex) {
+                            carStatusBottomIndex = idx
+                            onCarStatusRowChanged?.invoke(true, idx)
+                            dragMoved = true
+                            Logx.d(LogTags.SCENE, "车况卡拖拽经过位置", "to" to idx)
                         }
+                    } else {
+                        applyRowOrder(id, idx)
+                        dragMoved = true
                     }
                     invalidate()
                     return true
@@ -5205,7 +5260,6 @@ class ScenePage(context: Context) : View(context) {
                     musicSwipeOffset = 0f
                     dragId = null
                     dragFreeCard = false
-                    dragCarStatus = false
                     parent?.requestDisallowInterceptTouchEvent(false)
                     invalidate()
                     if (step != 0) {
@@ -5222,78 +5276,15 @@ class ScenePage(context: Context) : View(context) {
                     }
                     return true
                 }
-                if (dragCarStatus) {
-                    dragCarStatus = false
-                    val targetW = CAR_STATUS_CARD_W
-                    val targetH = if (carStatusCardCompact) cardH else CAR_STATUS_CARD_H
-                    if (y >= cardTop - 50f || dragCarStatusY + targetH * 0.65f >= cardTop) {
-                        val bounds = cardRects.entries.map { it.value.left to it.value.right }
-                        val hover = cardIndexAt(x, bounds).coerceIn(0, bounds.size)
-                        carStatusInBottomRow = true
-                        carStatusBottomIndex = hover
-                        onCarStatusRowChanged?.invoke(true, hover)
-                        animateDragLift(false)
-                        parent?.requestDisallowInterceptTouchEvent(false)
-                        Logx.event(LogTags.SCENE, "车况卡落入底部行", "index" to hover)
-                        invalidate()
-                        performClick()
-                        return true
-                    }
-                    val finalX = dragCarStatusX.coerceIn(left, (rightEnd - targetW).coerceAtLeast(left))
-                    val finalY = dragCarStatusY.coerceIn(84f, (cardTop - 8f - targetH).coerceAtLeast(84f))
-                    carStatusCardPosX = finalX
-                    carStatusCardPosY = finalY
-                    onCarStatusCardMoved?.invoke(finalX, finalY)
-                    animateDragLift(false)
-                    parent?.requestDisallowInterceptTouchEvent(false)
-                    Logx.event(LogTags.SCENE, "车况卡拖拽结束", "x" to finalX, "y" to finalY)
-                    invalidate()
-                    performClick()
-                    return true
-                }
                 val id = dragId
-                if (id != null && dragFreeCard) {
-                    dragFreeCard = false
-                    dragId = null
-                    val w = freeCardWidth(id)
-                    val finalX = dragFreeX.coerceIn(left, (rightEnd - w).coerceAtLeast(left))
-                    val finalY = dragFreeY.coerceIn(84f, cardTop.coerceAtLeast(84f))
-                    if (y >= cardTop - 50f || finalY + cardH * 0.65f >= cardTop) {
-                        freeCardPos.remove(id)
-                    } else {
-                        freeCardPos[id] = finalX to finalY
-                    }
-                    onCardFreePosChanged?.invoke(freeCardPos.toMap())
-                    animateDragLift(false)
-                    parent?.requestDisallowInterceptTouchEvent(false)
-                    dragMoved = false
-                    invalidate()
-                    performClick()
-                    return true
-                }
                 if (id != null) {
-                    dragId = null
-                    // 放下：卡片落回原位。
-                    animateDragLift(false)
-                    parent?.requestDisallowInterceptTouchEvent(false)
-                    // 只有真的挪动了才落盘
-                    if (dragMoved) {
-                        if (id == com.cardesk.launcher.core.CardLayout.CAR_STATUS) {
-                            onCarStatusRowChanged?.invoke(carStatusInBottomRow, carStatusBottomIndex)
-                        } else {
-                            layoutStore?.save(cardLayout)
-                            onCardLayoutChanged?.invoke(cardLayout)
-                        }
-                    }
-                    // 排障场景：「排序没保存」——松手时记录最终顺序与是否真的挪动过。
+                    settleCardDrag(id, x, y)
                     Logx.event(
                         LogTags.SCENE,
                         "底部卡片拖拽结束",
                         "card" to id,
-                        "moved" to dragMoved,
                         "layout" to com.cardesk.launcher.core.CardLayout.encode(cardLayout),
                     )
-                    dragMoved = false
                     invalidate()
                     performClick()
                     return true
@@ -5308,8 +5299,7 @@ class ScenePage(context: Context) : View(context) {
             MotionEvent.ACTION_CANCEL -> {
                 main.removeCallbacks(longPressRunnable)
                 endPress()
-                dragId = null
-                dragCarStatus = false
+                dragId?.let { settleCardDrag(it, x, y) }
                 dragFreeCard = false
                 downCardId = null
                 downCarStatusCard = false
