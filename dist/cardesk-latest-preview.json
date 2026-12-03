@@ -1,16 +1,16 @@
 {
   "schema": 1,
   "channel": "preview",
-  "version": "2.0.19-preview",
-  "versionCode": 4380,
-  "tag": "v2.0.19-preview",
-  "name": "CarDesk 4380 / 2.0.19-preview（开发版）",
-  "notes": "Cardesk 交流反馈群：170220182\n\n1. 状态栏蜂窝信号改为常显：无信号或读取失败时显示禁用/无信号标志，并按当前等级显示信号强度；\n2. 状态栏 WiFi 图标按信号强度分档显示；热点改用独立图标，有设备连接时高亮并显示连接设备数；\n3. 修复方向盘第一次按键会直接打开音乐 App 的问题：按键只控制当前正在播放的应用，不再把未运行的应用拉到前台；\n4. 修复中央扶手旋钮按下无法暂停/恢复音乐的问题（旋钮旋转调节音量不受影响）。",
-  "publishedAt": "2026-12-03T11:31:25Z",
+  "version": "2.0.20-preview",
+  "versionCode": 4381,
+  "tag": "v2.0.20-preview",
+  "name": "CarDesk 4381 / 2.0.20-preview（开发版）",
+  "notes": "Cardesk 交流反馈群：170220182\n\n1. 车况卡与其它卡片统一拖拽：拖到下面一排更稳、不再轻易弹回，支持行内重排与重启后位置保持；\n2. 修复行内重排时可能导致自由卡片尺寸变化或消失的问题。",
+  "publishedAt": "2026-12-03T18:07:29Z",
   "apk": {
-    "name": "CarDesk-platform-ecarx-cardesk-4380-preview.apk",
-    "url": "cardesk/preview/CarDesk-platform-ecarx-cardesk-4380-preview.apk",
-    "size": 1509181,
-    "sha256": "2f78d4e02ba6bd5b6039411d0fcd25c1e93cce69e5c810ca18b162ca8f47c13b"
+    "name": "CarDesk-platform-ecarx-cardesk-4381-preview.apk",
+    "url": "cardesk/preview/CarDesk-platform-ecarx-cardesk-4381-preview.apk",
+    "size": 1509641,
+    "sha256": "49af8dfa4450fff98c096b904a55284592e6a63e9e907d90b1dd92709e9b834b"
   }
 }
