@@ -7,6 +7,8 @@ import android.view.KeyEvent
 import com.cardesk.launcher.core.OemKeyProtocol
 import com.cardesk.launcher.core.log.LogTags
 import com.cardesk.launcher.core.log.Logx
+import com.cardesk.launcher.core.media.MediaKeyPolicy
+import com.cardesk.launcher.core.media.MusicController
 
 /**
  * 第三百一十五轮：**方控按键广播接收端**。
@@ -37,6 +39,8 @@ import com.cardesk.launcher.core.log.Logx
  * | 语音键，没配动作 | 不吃（退回系统语音助手） |
  * | 语音键，配「唤起语音助手」 | 吃掉，然后发车机语音广播（[OemKeyProtocol.ACTION_VOICE_LAUNCH]） |
  * | `MEDIA_BUTTON` 的上一曲/下一曲 | **一律不吃**（只处理语音键） |
+ * | `MEDIA_BUTTON` 的 85 播放/暂停 | 有可控制会话才吃（旋钮按下，切换语义） |
+ * | `MEDIA_BUTTON` 的 126/127 | 有可控制会话才吃（绝对播放/暂停语义） |
  *
  * 后两条都是本轮修的：第218轮的实现会把媒体键短按一起吞掉，导致方控切歌失灵。
  */
@@ -48,6 +52,10 @@ class OemKeyReceiver(
     override fun onReceive(context: Context?, intent: Intent?) {
         if (context == null || intent == null) return
         val action = intent.action ?: return
+
+        // 旋钮/方控的「播放暂停」广播（85）：只接管这一个码。
+        // 放在 parse 之前 —— parse 的 MEDIA_BUTTON 分支只认语音键，85 会被直接放行。
+        if (action == OemKeyProtocol.ACTION_MEDIA_BUTTON && handleMediaKeyBroadcast(intent, action)) return
 
         val event = parse(intent, action) ?: return
         val handled = OemKeyRuntime.dispatch(
@@ -68,6 +76,80 @@ class OemKeyReceiver(
             "keyCode" to event.keyCode,
             "press" to event.press.name,
         )
+    }
+
+    /**
+     * `MEDIA_BUTTON` 里的 85 / 126 / 127。
+     *
+     * - 85 = **切换**；126/127 = **绝对**播放/暂停（绝不能在这里变成切换）；
+     * - 上一曲/下一曲一律放行；
+     * - 处理与否由 [MusicController] 决定：没有可控制会话返回 false，广播继续走。
+     *
+     * 车机实测 `MEDIA_BUTTON` 多数只发 UP（见 [parse]），也有发 DOWN 的：
+     * DOWN 被处理后吞掉配对的 UP，避免一次按键动作两次；
+     * 只发 UP 的车机则直接按 UP 处理。
+     */
+    private fun handleMediaKeyBroadcast(intent: Intent, action: String): Boolean {
+        val event: KeyEvent = intent.getParcelableExtra(OemKeyProtocol.EXTRA_KEY_EVENT) ?: return false
+        val keyCode = event.keyCode
+        if (MediaKeyPolicy.actionFor(keyCode) == null) return false
+        // 防御：如果哪天车机把媒体键也塞进语音键数组，语音键逻辑优先，别抢。
+        if (OemKeyProtocol.isVoiceKey(keyCode)) return false
+        val now = android.os.SystemClock.uptimeMillis()
+        if (event.action == KeyEvent.ACTION_UP) {
+            // 配对的抬起一律吞掉：长按超过 1.5s 也不能在抬起时再切一次。
+            if (lastHandledKey == keyCode && lastHandledDownAt > 0L) {
+                lastHandledKey = 0
+                lastHandledDownAt = 0L
+                abort(action)
+                Logx.d(
+                    LogTags.KEYS, "按键增强：媒体键抬起已吞掉（按下时已处理）",
+                    "keyCode" to keyCode,
+                )
+                return true
+            }
+            return handleMediaKeyPress(keyCode, action, "方控广播 $keyCode(UP)")
+        }
+        if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount > 0) return false
+        val handled = handleMediaKeyPress(keyCode, action, "方控广播 $keyCode(DOWN)")
+        if (handled) {
+            lastHandledKey = keyCode
+            lastHandledDownAt = now
+        }
+        return handled
+    }
+
+    /** 真正下发一次媒体键动作；只有确实处理时才 `abortBroadcast()`。 */
+    private fun handleMediaKeyPress(keyCode: Int, action: String, source: String): Boolean {
+        val handled = when (MediaKeyPolicy.actionFor(keyCode)) {
+            MediaKeyPolicy.Action.TOGGLE -> MusicController.get().toggleFromMediaKey(source)
+            MediaKeyPolicy.Action.PLAY -> MusicController.get().setPlayingFromMediaKey(true)
+            MediaKeyPolicy.Action.PAUSE -> MusicController.get().setPlayingFromMediaKey(false)
+            null -> false
+        }
+        if (!handled) return false
+        abort(action)
+        Logx.i(
+            LogTags.KEYS, "按键增强：媒体键已处理",
+            "source" to source, "keyCode" to keyCode,
+        )
+        return true
+    }
+
+    private fun abort(action: String) {
+        // 只有有序广播能中止；普通广播会抛异常 ⇒ 吞掉。
+        runCatching { abortBroadcast() }.onFailure {
+            Logx.d(LogTags.KEYS, "按键增强：不是有序广播，无法中止", "action" to action)
+        }
+    }
+
+    private companion object {
+        /** 广播这条路上一次被处理的媒体键键码 / 按下时间；0 = 没有。 */
+        @Volatile
+        var lastHandledKey = 0
+
+        @Volatile
+        var lastHandledDownAt = 0L
     }
 
     /** 把广播解析成一次按键事件；不是我们的就不返回。 */

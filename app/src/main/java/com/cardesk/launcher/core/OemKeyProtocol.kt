@@ -189,6 +189,8 @@ object OemKeyProtocol {
         KEY_MEDIA_PREV -> "上一曲(88)"
         KEY_R_MEDIA_NEXT -> "下一曲(200087)"
         KEY_MEDIA_NEXT -> "下一曲(87)"
+        // 部分车机的旋钮按下 / 方控播放暂停走 85；它不是语音键，单独识别。
+        KEY_MEDIA_PLAY_PAUSE -> "播放/暂停键(85)"
         else -> "未知($keyCode)"
     }
 
