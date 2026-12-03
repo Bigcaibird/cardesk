@@ -1851,6 +1851,10 @@ class SettingsOverlay(
      * 这里显式清一次是为了兜住「摘掉时还有手指按着」的情况。
      */
     override fun onDetachedFromWindow() {
+        // 关设置（LauncherView.closeSettings）只把这层 View 摘掉，不经过 select()，
+        // 所以页面挂的后台轮询 / 监听要在这里统一收掉，避免关页后继续跑到超时。
+        pageTeardown?.invoke()
+        pageTeardown = null
         requestDisallowInterceptTouchEvent(false)
         super.onDetachedFromWindow()
     }
@@ -6138,6 +6142,16 @@ class SettingsOverlay(
         val qrHint = Ui.text(context, "", 15f, pal.textDim)
         hostCol.addView(qrHint, LinearLayout.LayoutParams(-1, -2).also { it.topMargin = 10 })
 
+        // 第 19 项 Phase 1：打开传输页 / 启动服务时自动拉起车机热点。
+        // alive 同时管「页面是否还在」和「后台轮询还要不要回调」——
+        // 离开这一页（换页或关设置）必须取消轮询，但**绝不关热点**。
+        var alive = true
+        var autoHint = ""
+        pageTeardown = {
+            alive = false
+            LanTransferAutoHotspot.cancel()
+        }
+
         val toggle = actionButton("启动局域网传输", primary = true, full = true) {}
         val listBox = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         fun fmtSize(bytes: Long): String = when {
@@ -6165,24 +6179,89 @@ class SettingsOverlay(
         }
         fun paint() {
             if (LanTransferServer.running) {
+                val rootPath = LanTransferServer.rootDir(context).absolutePath
+                // 热点还没起来时 resolveLanIp 会回退到 127.0.0.1 —— 那个地址手机扫不通，
+                // 所以地址没就绪就先不画码，等自动热点把 IP 等出来再补。
+                val ipReady = LanTransferAutoHotspotPolicy.isLanIpReady(
+                    LanTransferServer.currentLanIp(context)
+                )
                 val url = LanTransferServer.url(context)
-                status.text = "运行中 · $url\n目录：" + LanTransferServer.rootDir(context).absolutePath
+                status.text = buildString {
+                    when {
+                        ipReady -> append("运行中 · ").append(url)
+                        autoHint.isNotEmpty() -> append(autoHint)
+                        else -> append("服务已开，等待局域网地址…")
+                    }
+                    append("\n目录：").append(rootPath)
+                }
                 toggle.text = "停止服务"
-                // —— 二维码跟着地址走（token / 端口变了都要变）
-                qr.text = url
-                qrHint.text = "手机扫这个码，直接打开上传 / 下载页面"
+                // —— 二维码跟着地址走（token / 端口 / 热点 IP 变了都要变）
+                qr.text = if (ipReady) url else ""
+                qrHint.text = if (ipReady) {
+                    "手机扫这个码，直接打开上传 / 下载页面"
+                } else {
+                    "二维码会在地址就绪后自动出现"
+                }
             } else {
-                status.text = "未启动。端口顺序探测 18765..18775、URL 必须带 token；启动后把地址贴到电脑浏览器即可上传/下载。"
+                status.text = buildString {
+                    append("未启动。端口顺序探测 18765..18775、URL 必须带 token；启动后把地址贴到电脑浏览器即可上传/下载。")
+                    if (autoHint.isNotEmpty()) append("\n").append(autoHint)
+                }
                 toggle.text = "启动局域网传输"
                 // 没启动时没有地址 → 不画码（留白比画一个扫不通的码强）
                 qr.text = ""
                 qrHint.text = "启动服务后这里会出现二维码"
             }
         }
+
+        val autoListener = object : LanTransferAutoHotspot.Listener {
+            override fun onHint(text: String) {
+                if (!alive) return
+                autoHint = text
+                paint()
+            }
+
+            override fun onReady(url: String) {
+                if (!alive) return
+                autoHint = ""
+                // 排障场景：热点自动拉起后地址终于出现 —— 记下结果（token 不回显）
+                Logx.i(LogTags.LAN, "自动热点：局域网地址已就绪")
+                paint()
+            }
+
+            override fun onDegraded(text: String) {
+                if (!alive) return
+                autoHint = text
+                // 排障场景：自动开热点失败 —— 降级为手动，但传输服务继续跑
+                Logx.w(LogTags.LAN, "自动热点：降级为手动开启", "reason" to text)
+                paint()
+            }
+        }
+        fun ensureHotspot() {
+            val state = LanTransferAutoHotspot.ensure(context, autoListener)
+            when (state) {
+                LanTransferAutoHotspot.EntryState.AUTO_ENABLING -> {
+                    autoHint = LanTransferAutoHotspotPolicy.HINT_ENABLING
+                    paint()
+                }
+                LanTransferAutoHotspot.EntryState.WAIT_IP -> {
+                    if (autoHint.isEmpty()) autoHint = LanTransferAutoHotspotPolicy.HINT_WAITING_IP
+                    paint()
+                }
+                LanTransferAutoHotspot.EntryState.READY -> {
+                    autoHint = ""
+                    paint()
+                }
+            }
+        }
+
         toggle.setOnClickListener {
             if (LanTransferServer.running) {
                 // 排障场景：服务停不掉 —— 记下停止动作
                 Logx.event(LogTags.LAN, "停止局域网传输")
+                // 只停自动热点轮询；热点是用户自己开的，关服务不替用户关热点
+                LanTransferAutoHotspot.cancel()
+                autoHint = ""
                 LanTransferServer.stop()
                 paint()
                 return@setOnClickListener
@@ -6199,9 +6278,16 @@ class SettingsOverlay(
                 context,
                 onStarted = {
                     Logx.i(LogTags.LAN, "局域网传输启动回调成功", "url" to it)
-                    Toast.makeText(context, "已启动：$it", Toast.LENGTH_LONG).show()
+                    val ipReady = LanTransferAutoHotspotPolicy.isLanIpReady(
+                        LanTransferServer.currentLanIp(context)
+                    )
+                    Toast.makeText(
+                        context,
+                        if (ipReady) "已启动：$it" else "服务已启动，正在准备热点与局域网地址…",
+                        Toast.LENGTH_LONG,
+                    ).show()
                     paint()
-                    select(selectedKey)
+                    ensureHotspot()
                 },
                 onError = {
                     // 排障场景：服务起不来 —— 记下失败原因
@@ -6215,6 +6301,9 @@ class SettingsOverlay(
         hostCol.addView(listBox, LinearLayout.LayoutParams(-1, -2))
         paint()
         paintFiles()
+        // 一进这一页就自动准备热点（需求：打开局域网传输时热点没开就自动开）；
+        // 服务已经在跑时只接着等地址，不会重复下发开启指令。
+        ensureHotspot()
     }
 
     /**
