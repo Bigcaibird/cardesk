@@ -1052,7 +1052,9 @@ class MusicController private constructor() {
     private fun requestCover(t: TrackInfo) {
         val ctx = context ?: return
         if (t.artwork != null) return
-        if (t.title.isEmpty() || t.title == MusicSessionTracker.NO_PLAYBACK) return
+        // 占位标题（蓝牙没拿到 AVRCP 元数据时的 `Not Provided` 一类）**不搜**：
+        // 拿它去搜只会搜回一张无关封面，先显示错图、真封面到了再换 —— 导航页又闪一次。
+        if (MediaText.isPlaceholderTrackTitle(t.title)) return
         val key = CoverLoader.songKey(t.mediaId, t.title, t.artist)
         if (coverRequestKey == key) return
         coverRequestKey = key
@@ -1336,6 +1338,17 @@ class MusicController private constructor() {
     fun onTrackReset(t: TrackInfo) {
         val key = lyricKey(t)
         val sameSong = key == lastLyricSongKey
+        // 占位标题不联网取词：蓝牙刚连上时 `Not Provided` 会白跑一轮在线竞速，
+        // 回来的还是别的歌。等真歌名到了（key 变了）自然会再走一次。
+        if (MediaText.isPlaceholderTrackTitle(t.title)) {
+            lyric = null
+            lyricState = LYRIC_NONE
+            lyricNotFound = false
+            lyricFromSession = false
+            lyricSourceDurationMs = 0L
+            lastLyricSongKey = key
+            return
+        }
         if (sameSong && lyric != null && !lyric!!.isEmpty) {
             Logx.d(LogTags.MEDIA, "歌词已存在，跳过请求", "key" to key, "title" to t.title)
             return

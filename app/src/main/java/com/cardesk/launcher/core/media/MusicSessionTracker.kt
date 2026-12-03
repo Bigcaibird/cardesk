@@ -1561,14 +1561,28 @@ class MusicSessionTracker private constructor() {
         val artAlbum = meta?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
         val artArt = meta?.getBitmap(MediaMetadata.METADATA_KEY_ART)
         val artIcon = meta?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
-        val artwork = artAlbum ?: artArt ?: artIcon
+        val sampleArtwork = artAlbum ?: artArt ?: artIcon
+        val sampleArtUri = snapshot.artworkUri
+        // —— 同一首歌内**封面粘性**（BUG-20261203-05）
+        //
+        // 蓝牙音乐的元数据是**分多次补发**的：车机蓝牙栈会交替发布「带 ALBUM_ART 的
+        // 完整元数据」和「只有描述文本、没有图的元数据」。按样本各自解析封面，
+        // 卡片就会在「真封面 ↔ 占位音符」之间来回跳 —— 真车诊断包实测 0.3~1.5s 一跳。
+        // 歌名本来就有「稳定优先」，封面也必须一样：**没换歌 → 沿用上一份**。
+        val sameSong = ArtworkRetention.sameSong(last?.pkg, lastTitle, pkg, title, trackChanged)
+        val artwork = sampleArtwork ?: if (sameSong) last?.artwork else null
+        val artworkUri = sampleArtUri.ifEmpty {
+            if (sameSong) last?.artworkUri.orEmpty() else ""
+        }
         // 排障场景：封面出不来看，是走了哪一级回退、还是退到了占位图
         val artFrom = when {
             artAlbum != null -> "ALBUM_ART"
             artArt != null -> "ART"
             artIcon != null -> "DISPLAY_ICON"
             // 会话只给了 URI→ 交给 CoverLoader 按 URI 加载
-            snapshot.artworkUri.isNotEmpty() -> "URI"
+            sampleArtUri.isNotEmpty() -> "URI"
+            // 这一样本没带封面，但同一首歌的上一份还有 → 沿用，别退回占位图
+            artwork != null -> ArtworkRetention.FROM_STICKY
             else -> "占位"
         }
 
@@ -1591,7 +1605,7 @@ class MusicSessionTracker private constructor() {
             sourceId = sourceIdForPackage(pkg),
             mediaId = snapshot.mediaId,
             // 封面 URI（会话没给 bitmap 时按 URI 加载；两个都没有才走网络搜索）
-            artworkUri = snapshot.artworkUri,
+            artworkUri = artworkUri,
             // 播放器自带的歌词（第四十一轮新增）：有就用它，不联网
             playerLyric = snapshot.playerLyric,
             // 播放器自报的「当前歌词行」（第七十八轮新增）
