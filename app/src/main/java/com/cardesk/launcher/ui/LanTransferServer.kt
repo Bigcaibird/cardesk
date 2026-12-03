@@ -281,6 +281,9 @@ object LanTransferServer {
 
     // ---------------------------------------------------------------- 网络
 
+    /** 当前局域网 IPv4（没有地址时为空串）。自动热点用它判断二维码何时可以画。 */
+    fun currentLanIp(context: Context): String = resolveLanIp(context)
+
     /** 局域网 IPv4 解析（L226-286、L859-875）。 */
     private fun resolveLanIp(context: Context): String {
         firstIpv4Matching(arrayOf("ap0", "wlan1", "softap", "swlan")).let { if (it.isNotEmpty()) return it }
