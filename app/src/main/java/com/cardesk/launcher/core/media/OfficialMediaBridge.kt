@@ -72,7 +72,19 @@ object OfficialMediaBridge {
 
     /** 原车方控回调 → cardesk 的控制命令。返回是否真的下发了命令。 */
     interface Commands {
-        fun send(action: String, source: String): Boolean
+        /**
+         * @param action `play` / `pause` / `next` / `previous`
+         * @param source 目标包名
+         * @param origin 命令来源：方向盘按键，还是用户在界面里**主动选源**
+         * @param sourceAlive 这个来源**现在是否还活着**（有会话 / 第三方广播样本）。
+         *   false 时只有 [MediaKeyPolicy.Origin.SOURCE_SELECTED] 允许拉起播放器。
+         */
+        fun send(
+            action: String,
+            source: String,
+            origin: MediaKeyPolicy.Origin,
+            sourceAlive: Boolean,
+        ): Boolean
     }
 
     // ---------------------------------------------------------------- 原车常量
@@ -1083,7 +1095,8 @@ object OfficialMediaBridge {
                 null
             }
             "onSourceSelected" -> (args != null && args.isNotEmpty() &&
-                (args[0] as? Number)?.toInt() == ONLINE && dispatch("play"))
+                (args[0] as? Number)?.toInt() == ONLINE &&
+                dispatch("play", MediaKeyPolicy.Origin.SOURCE_SELECTED))
             else -> defaultValue(method.returnType)
         }
     }
@@ -1130,7 +1143,10 @@ object OfficialMediaBridge {
      * 甚至重排 Handler —— 这些都在主线程的状态机上，原车 Binder 线程直接调会踩竞态。
      * 派发时再校验一次 running / 代数 / 来源，防止「已经切走的会话」被旧回调误伤。
      */
-    private fun dispatch(action: String): Boolean {
+    private fun dispatch(
+        action: String,
+        origin: MediaKeyPolicy.Origin = MediaKeyPolicy.Origin.MEDIA_KEY,
+    ): Boolean {
         if (!running) return false
         if (nativeSourcePlaying) {
             Logx.i(
@@ -1155,14 +1171,17 @@ object OfficialMediaBridge {
             // 蓝牙音乐能桥接（见 [MediaBridgePolicy.isBridgeable]），按键会转给它。
             Logx.i(
                 LogTags.MEDIA, "OEM 方控回调：没有可桥接的目标，忽略",
-                "action" to action, "target" to source,
+                "action" to action, "target" to source, "origin" to origin.name,
                 "sampleSource" to sample.source, "controlTarget" to controlTarget,
             )
             return false
         }
         callbackCount++
         lastCallback = action
-        Logx.i(LogTags.MEDIA, "OEM 方控回调", "action" to action, "source" to source)
+        Logx.i(
+            LogTags.MEDIA, "OEM 方控回调",
+            "action" to action, "source" to source, "origin" to origin.name,
+        )
         val session = generation
         main.post {
             // 目标没变才发 —— 老实现校验的是 `source == sample.source`，
@@ -1171,7 +1190,10 @@ object OfficialMediaBridge {
             if (running && session == generation &&
                 source == MediaBridgePolicy.controlTargetFor(sample.source, controlTarget)
             ) {
-                commands?.send(action, source)
+                // 目标此刻还活着吗？—— 决定「没有会话时能不能拉起播放器」。
+                // `sample` 是原车拿到的**当前**样本；目标已经切走 / 已经死掉时它是别的来源（或空）。
+                val alive = sample.available && sample.source == source
+                commands?.send(action, source, origin, alive)
                 changed?.invoke()
             }
         }

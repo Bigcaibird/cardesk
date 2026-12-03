@@ -1672,7 +1672,7 @@ class LauncherView(context: Context) : FrameLayout(context) {
             onOpenApp = { pkg, label ->
                 launchFullscreen(pkg, label)
             }
-            onPlayPause = { MusicController.get().playPause(); refresh() }
+            onPlayPause = { MusicController.get().playPause("首页音乐卡"); refresh() }
             // 第326轮：首页音乐卡**单指横滑切歌**（左滑下一首、右滑上一首）。
             // 与 Dock 媒体卡同一个下发通道，两处手感/日志口径一致。
             onMediaNext = { MusicController.get().next(); refresh() }
@@ -1741,7 +1741,7 @@ class LauncherView(context: Context) : FrameLayout(context) {
         navPage = NavPage(context, pal).apply {
             // 双画 / 全屏态同步
             syncPipState(prefs.dualPip, pipFullscreen)
-            onPlayToggle = { MusicController.get().playPause(); refresh() }
+            onPlayToggle = { MusicController.get().playPause("导航页媒体卡"); refresh() }
             onPrev = { MusicController.get().previous() }
             onNext = { MusicController.get().next() }
             // 组合页：弹层**盖在音乐卡上**（用户第10条）。
@@ -1886,7 +1886,7 @@ class LauncherView(context: Context) : FrameLayout(context) {
             onMediaOpenApp = { openCurrentMusicApp() }
             // 媒体卡长按 → 打开**媒体浮窗**（设计板 s13-float 的 460×250 小播放器）
             onMediaLongPress = { openMediaFloat() }
-            onPlay = { MusicController.get().playPause(); refresh() }
+            onPlay = { MusicController.get().playPause("组合卡播放"); refresh() }
             onPower = { VehicleController.togglePower() }
             onTemp = { zone, delta -> VehicleController.stepTemp(zone, delta.toFloat()) }
             onFan = { showClimate() }
@@ -2610,7 +2610,7 @@ class LauncherView(context: Context) : FrameLayout(context) {
             )
             com.cardesk.launcher.core.media.DockMediaLaunch.messageFor(action)?.let { toast(it) }
         }
-        onMediaPlay = { MusicController.get().playPause(); refresh() }
+        onMediaPlay = { MusicController.get().playPause("Dock 媒体卡"); refresh() }
     }
 
     /**

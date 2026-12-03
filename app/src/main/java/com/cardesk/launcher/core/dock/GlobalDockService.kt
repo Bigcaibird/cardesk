@@ -1189,7 +1189,7 @@ class GlobalDockService : Service() {
     private fun togglePlayback() {
         val controller = runCatching { MusicController.get() }.getOrNull() ?: return
         val playing = controller.track?.playing == true
-        runCatching { controller.playPause() }
+        runCatching { controller.playPause("全局 Dock") }
             .onFailure { Logx.w(LogTags.DOCK, "全局 Dock 播放键下发失败", it) }
         Logx.event(LogTags.DOCK, "全局 Dock 播放键", "wasPlaying" to playing)
         dock?.refreshFromController()
