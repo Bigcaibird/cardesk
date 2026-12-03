@@ -1,5 +1,6 @@
 package com.cardesk.launcher
 
+import android.graphics.RectF
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
@@ -9,6 +10,7 @@ import com.cardesk.launcher.ui.LauncherView
 import com.cardesk.launcher.ui.pages.NavPage
 import com.cardesk.launcher.ui.pages.ScenePage
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -37,7 +39,10 @@ import org.robolectric.annotation.Config
 class MediaActionButtonsLayoutTest {
 
     private fun launcher(): LauncherView {
-        val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        // 让窗口/页面处于可见状态，覆盖「滚动中」的真实绘制路径。
+        controller.visible()
+        val activity = controller.get()
         shadowOf(Looper.getMainLooper()).idle()
         val root = activity.window.decorView
         root.measure(
@@ -189,10 +194,12 @@ class MediaActionButtonsLayoutTest {
             "心形应该在播放键左侧（fav.right=${fav.right} play.left=${play.left}）",
             fav.right <= play.left + 0.5f,
         )
-        // ② 不是贴着播放键 —— 中间要留出**实打实**的空档
-        assertTrue(
-            "心形不能贴着播放键（间距=${play.left - fav.right}）",
-            play.left - fav.right > fav.width() * 0.5f,
+        // ② 和播放键之间是**固定间隙**（第211轮：不再被歌名长度推着走）
+        assertEquals(
+            "心形与播放键之间应保持固定间隙（间距=${play.left - fav.right}）",
+            ScenePage.MUSIC_FAV_GAP,
+            play.left - fav.right,
+            1f,
         )
         // ③ 大致在两者**中间**（允许 ±15% 的余量）
         val mid = (textRight + play.left) / 2f
@@ -229,6 +236,72 @@ class MediaActionButtonsLayoutTest {
             "歌名不能压到心形上（textRight=$textRight fav.left=${fav.left}）",
             textRight <= fav.left + 0.5f,
         )
+    }
+
+    @Test
+    fun `首页音乐卡歌名长短不改变收藏和播放按钮位置`() {
+        val l = launcher()
+        val scenePage = findScenePage(l)!!
+        scenePage.favoriteState = MediaActions.FavoriteState.FAVORITED
+        scenePage.musicPackage = com.cardesk.launcher.core.media.MediaButtonTransport.NETEASE_PACKAGE
+        scenePage.mediaArtist = "黄诗扶"
+
+        scenePage.mediaTitle = "九万字"
+        drawNow(scenePage)
+        val shortFav = RectF(scenePage.favoriteHitForTest()!!)
+        val shortPlay = RectF(scenePage.playHitForTest()!!)
+        val shortTextRight = scenePage.musicTextRightForTest()
+
+        // 长歌名不再参与「文字宽度 → 心形位置」的计算。
+        scenePage.mediaTitle = "测试".repeat(200)
+        drawNow(scenePage)
+        val longFav = RectF(scenePage.favoriteHitForTest()!!)
+        val longPlay = RectF(scenePage.playHitForTest()!!)
+        val longTextRight = scenePage.musicTextRightForTest()
+
+        assertEquals("收藏心形 x 不应随歌名变化", shortFav.left, longFav.left, 0.01f)
+        assertEquals("收藏心形 y 不应随歌名变化", shortFav.top, longFav.top, 0.01f)
+        assertEquals("播放键 x 不应随歌名变化", shortPlay.left, longPlay.left, 0.01f)
+        assertEquals("播放键 y 不应随歌名变化", shortPlay.top, longPlay.top, 0.01f)
+        assertEquals("文本列右缘应固定", shortTextRight, longTextRight, 0.01f)
+        assertTrue("超长歌名应进入滚动模式", scenePage.musicTitleScrollingForTest())
+    }
+
+    @Test
+    fun `首页音乐卡超长歌名滚动且切歌后回到开头`() {
+        val l = launcher()
+        val scenePage = findScenePage(l)!!
+        scenePage.favoriteState = MediaActions.FavoriteState.FAVORITED
+        scenePage.musicPackage = com.cardesk.launcher.core.media.MediaButtonTransport.NETEASE_PACKAGE
+        scenePage.mediaArtist = "黄诗扶"
+
+        var clock = 1_000L
+        scenePage.musicMarqueeClockForTest = { clock }
+        scenePage.mediaTitle = "测试".repeat(200)
+        drawNow(scenePage)
+        assertTrue("超长歌名应滚动", scenePage.musicTitleScrollingForTest())
+        assertEquals("刚换上应先停在开头", 0f, scenePage.musicTitleOffsetForTest(), 0.01f)
+
+        clock = 2_000L
+        drawNow(scenePage)
+        assertTrue(
+            "驻留结束后应向左滚动（offset=${scenePage.musicTitleOffsetForTest()}）",
+            scenePage.musicTitleOffsetForTest() < -1f,
+        )
+
+        // 切歌：短歌名不滚动，偏移归零。
+        scenePage.mediaTitle = "九万字"
+        clock = 2_500L
+        drawNow(scenePage)
+        assertFalse("短歌名不应滚动", scenePage.musicTitleScrollingForTest())
+        assertEquals(0f, scenePage.musicTitleOffsetForTest(), 0.01f)
+
+        // 再切到另一首长歌：重新从开头开始，不继承上一首的进度。
+        scenePage.mediaTitle = "第二首".repeat(100)
+        clock = 3_000L
+        drawNow(scenePage)
+        assertTrue("新长歌名应滚动", scenePage.musicTitleScrollingForTest())
+        assertEquals("切歌后应回到开头", 0f, scenePage.musicTitleOffsetForTest(), 0.01f)
     }
 
     @Test

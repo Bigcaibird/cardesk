@@ -14,6 +14,7 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.SoundEffectConstants
 import android.view.View
@@ -26,8 +27,11 @@ import com.cardesk.launcher.core.Skin
 import com.cardesk.launcher.core.dock.DockTempTextLayout
 import com.cardesk.launcher.core.log.LogTags
 import com.cardesk.launcher.core.log.Logx
+import com.cardesk.launcher.core.media.MusicTitleMarquee
+import com.cardesk.launcher.core.media.MusicTitleMarqueeState
 import com.cardesk.launcher.ui.anim.Motion
 import com.cardesk.launcher.ui.anim.MotionSpec
+import com.cardesk.launcher.ui.widget.TitleMarqueePainter
 import com.cardesk.launcher.vehicle.HvacState
 import kotlin.math.abs
 
@@ -219,6 +223,8 @@ class DockBarView(context: Context) : View(context) {
             return
         }
         mediaTitle = title
+        // 切歌后长歌名从左侧重新开始，不接着上一首的进度滚。
+        mediaTitleMarquee.setText(title, marqueeNow())
         mediaArtist = artist
         mediaPlaying = playing
         mediaProgress = clamped
@@ -406,6 +412,24 @@ class DockBarView(context: Context) : View(context) {
     private var swipeFraction = 0f    // 0..1 滑动进度
     private var swipePreviewTitle = ""
     private var swipePreviewArtist = ""
+
+    // —— 歌名跑马灯（固定文本区，超长时滚动）——
+    private val mediaTitleMarquee = MusicTitleMarqueeState()
+    private var mediaTitleScrolling = false
+    private var mediaTitleOffset = 0f
+    private var mediaTitleWasVisible = false
+
+    /** 单测可替换的单调时钟（默认 [SystemClock.uptimeMillis]）。 */
+    var mediaMarqueeClockForTest: (() -> Long)? = null
+
+    private fun marqueeNow(): Long =
+        mediaMarqueeClockForTest?.invoke() ?: SystemClock.uptimeMillis()
+
+    /** 当前歌名是否超宽（给单测看）。 */
+    fun mediaTitleScrollingForTest(): Boolean = mediaTitleScrolling
+
+    /** 当前帧歌名的水平偏移（<= 0，给单测看）。 */
+    fun mediaTitleOffsetForTest(): Float = mediaTitleOffset
 
     // —— 长按（主页 / 分屏）——
     private var longPressKey: String? = null
@@ -739,7 +763,48 @@ class DockBarView(context: Context) : View(context) {
         text.textSize = 19f
         text.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         text.color = Skin.TEXT
-        canvas.drawText(clip(mediaTitle, text, textW), textLeft, cy - 5f, text)
+        // 文本区宽度 `textW` 由 Dock 尺寸决定；歌名超宽时在区内循环滚动，
+        // 不再用省略号截断。短歌名仍然直接画，行为不变。
+        val titleFullW = text.measureText(mediaTitle)
+        val titleScrolling = MusicTitleMarquee.needsScroll(titleFullW, textW)
+        val now = marqueeNow()
+        mediaTitleMarquee.setText(mediaTitle, now)
+        val visible = isShown && isAttachedToWindow
+        if (visible && !mediaTitleWasVisible) {
+            // 重新可见：从歌名开头播，别接着屏外的时间滚。
+            mediaTitleMarquee.reset(now)
+        }
+        mediaTitleWasVisible = visible
+        val titleOffset = if (visible) {
+            mediaTitleMarquee.offset(
+                nowMs = now,
+                textWidth = titleFullW,
+                viewportWidth = textW,
+                gapPx = 40f,
+                speedPxPerSec = MusicTitleMarquee.SPEED_PX_PER_SEC,
+            )
+        } else {
+            0f
+        }
+        mediaTitleScrolling = titleScrolling
+        mediaTitleOffset = titleOffset
+        if (titleScrolling && visible) postInvalidateOnAnimation()
+        if (titleScrolling) {
+            TitleMarqueePainter.draw(
+                canvas = canvas,
+                text = mediaTitle,
+                paint = text,
+                left = textLeft,
+                baseline = cy - 5f,
+                viewportWidth = textW,
+                offset = titleOffset,
+                gapPx = 40f,
+                clipTop = cy - 26f,
+                clipBottom = cy + 4f,
+            )
+        } else {
+            canvas.drawText(clip(mediaTitle, text, textW), textLeft, cy - 5f, text)
+        }
         text.typeface = Typeface.DEFAULT
         text.textSize = 14f
         text.color = Skin.TEXT_SOFT
@@ -1684,6 +1749,7 @@ class DockBarView(context: Context) : View(context) {
      */
     override fun onVisibilityChanged(changedView: View, visibility: Int) {
         super.onVisibilityChanged(changedView, visibility)
+        if (visibility != View.VISIBLE) mediaTitleWasVisible = false
         if (changedView !== this) return
         Logx.event(
             LogTags.DOCK,
@@ -1691,6 +1757,11 @@ class DockBarView(context: Context) : View(context) {
             "visible" to (visibility == View.VISIBLE),
             "activePage" to activePage,
         )
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility != View.VISIBLE) mediaTitleWasVisible = false
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
