@@ -110,6 +110,34 @@ object MediaBridgePolicy {
     fun isBridgeable(pkg: String?): Boolean = isEligible(pkg) || isBluetoothSource(pkg)
 
     /**
+     * 这个来源是不是**只转报**（转报歌名/播放态给仪表，但绝不抢播放入口）。
+     *
+     * ## 为什么蓝牙必须是「只转报」（BUG-20261203-04，2.0.16-preview 4377 真车回归）
+     *
+     * 上一版把蓝牙音乐纳入了「可接管」范围（[isBridgeable]），于是它跟三方在线播放器
+     * 走**同一条** claim 路径：`requestPlay` + `updateCurrentSourceType(ONLINE)`。
+     * 这两个调用不是「声明我也想放」，而是**把原车 MediaCenter 的当前音源切到我们身上**
+     * （见 [shouldYieldToNative] 里实测的那段：一旦 `requestPlay`，原车就把
+     * `mCurrentMusicClient` 与当前包名切到 cardesk）。
+     *
+     * 蓝牙音乐不是 MediaCenter 的客户端，它只是一条 A2DP 音频通路。当前音源一被切走，
+     * 原车就会把这条通路**暂停 / 静音**（AVRCP 直接给手机发 pause）—— 用户看到的就是
+     * 「手机刚连上，车里没声音，过一会儿还自己暂停了」。
+     *
+     * 真车诊断包（4377）里的时间线：
+     * - `08:47:37.147` 注册成功即 claim（target=三方在线音乐）→ 手机侧一直是暂停态；
+     * - `08:48:09.497` 手机开始放歌（playing=true）；
+     * - `08:48:10.034` 播放态 0→1 触发**第二次 claim**（`requestPlay` + `updateCurrentSourceType`）；
+     * - `08:48:11.3` 播放位置停止前进（`08:48:17.590` 停滞检测 stallMs≈6.3s 反推）；
+     * - `08:48:15.904` 会话状态翻成 `playing=false` —— 用户不按播放就一直没声。
+     *
+     * 所以蓝牙**只能转报**：注册（拿方控）+ `updatePlaylist` / `updateMusicPlaybackState`
+     * / `updateCurrentProgress`（喂仪表）都照旧，唯独不 `requestPlay`、不
+     * `updateCurrentSourceType` —— 不碰原车的当前音源，就不会动手机那条音频通路。
+     */
+    fun isRelayOnly(pkg: String?): Boolean = isBluetoothSource(pkg)
+
+    /**
      * 要不要向原车「抢占播放权」（`requestPlay` + `updateCurrentSourceType`）。
      *
      * 口径与 UNI 一致：**只有真的开始播放、且是刚刚开始播 / 换了来源**时才抢。
@@ -121,9 +149,14 @@ object MediaBridgePolicy {
      * @param playing 下一刻采样到的播放态
      * @param stateChanged 播放态与上一次采样相比变了（`playing != lastPlaying`）
      * @param sourceChanged 来源包名与上一次采样相比变了
+     * @param source 下一刻采样到的来源包名（**蓝牙要排除**，见 [isRelayOnly]）
      */
-    fun shouldAcquire(playing: Boolean, stateChanged: Boolean, sourceChanged: Boolean): Boolean =
-        playing && (stateChanged || sourceChanged)
+    fun shouldAcquire(
+        playing: Boolean,
+        stateChanged: Boolean,
+        sourceChanged: Boolean,
+        source: String? = null,
+    ): Boolean = !isRelayOnly(source) && playing && (stateChanged || sourceChanged)
 
     /**
      * 原车 `IMusicPlaybackInfo.getPlaybackStatus` 的取值：**1 = 播放中，0 = 非播放**。
@@ -299,6 +332,7 @@ object MediaBridgePolicy {
      * | --- | --- |
      * | 已注册到原车 | 没注册就没有令牌，claim 无从谈起 |
      * | 目标能桥接（三方在线播放器 / 系统蓝牙音乐） | **红线**：原车收音机 / USB / 系统多媒体一律不碰 |
+     * | **目标不是「只转报」来源** | 蓝牙音乐只转报（[isRelayOnly]）：claim 会把原车当前音源切走，手机那条 A2DP 通路随即被暂停 —— 用户听到的就是「刚连上没声音，还自己暂停」（BUG-20261203-04） |
      * | 目标不是车机自带音源在放 | 对标 App 的 `SessionBridge.pushToMediaCenter` 遇到 `isNativeSystemMediaSource(pkg)` 直接 skip —— 它那么谨慎，我们照做，别去打断用户正在听的电台 |
      * | 还没 claim 过这个目标 | 只 claim 一次，不跟用户在车机里手动切源来回打架 |
      */
@@ -309,6 +343,8 @@ object MediaBridgePolicy {
         nativeSourcePlaying: Boolean,
     ): Boolean = registered &&
         acceptsControl(target) &&
+        // 蓝牙只转报，绝不抢播放入口（[isRelayOnly]）。
+        !isRelayOnly(target) &&
         target != claimedTarget &&
         !nativeSourcePlaying
 

@@ -573,6 +573,31 @@ object MediaText {
     fun unstableTitle(title: String?): Boolean = LyricMatch.isLikelyLyricTitle(title)
 
     /**
+     * 「没有歌」的占位标题 —— 不是真歌名，别拿它去联网搜封面 / 歌词。
+     *
+     * ## 为什么需要
+     *
+     * 真车诊断包（2.0.16-preview 4377）里，蓝牙刚连上、A2DP 的 AVRCP 通道还没
+     * 开始补发元数据时，车机会话报的是 `Not Provided`。我们把它当歌名去搜，
+     * 结果搜到一首同名无关曲目（日志里 `score=100 gotTitle=Not Provided`），
+     * 于是导航页音乐卡先显示一张**错的封面**，真封面到了再换掉 —— 又是一次闪。
+     *
+     * ## 口径
+     *
+     * 只认几家车机/蓝牙栈真会给的写法；宁可漏判（多搜一次），
+     * 也不要把 "Unknown" 这类**可能是真歌名**的词一律拉黑 ——
+     * 所以除了空串与自家「暂无播放」，其余都要求**整串完全相等**。
+     */
+    fun isPlaceholderTrackTitle(title: String?): Boolean {
+        val t = title?.trim().orEmpty()
+        if (t.isEmpty() || t == MusicSessionTracker.NO_PLAYBACK) return true
+        val lower = t.lowercase()
+        return lower == "not provided" || lower == "unknown" ||
+            lower == "unknown title" || lower == "<unknown>" || lower == "no title" ||
+            lower == "无" || t == "未知"
+    }
+
+    /**
      * 从原始 `METADATA_KEY_TITLE` 里认出「当前正在唱的歌词行」。
      *
      * 第七十八轮新增（纯函数，便于 JVM 单测）。

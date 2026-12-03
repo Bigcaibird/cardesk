@@ -299,26 +299,35 @@ class MediaBridgePolicyTest {
     }
 
     @Test
-    fun shouldClaim_yesForSystemBluetooth() {
-        // 蓝牙音乐在车机上没有自己的 MediaCenter 客户端：不 claim 就永远没有
-        // 「当前音源 = 蓝牙」这回事，仪表看不到歌名、方控也落不到它身上。
-        assertTrue(
-            MediaBridgePolicy.shouldClaim(
-                registered = true,
-                target = "com.android.bluetooth",
-                claimedTarget = null,
-                nativeSourcePlaying = false,
+    fun shouldClaim_noForSystemBluetooth() {
+        // 蓝牙音乐只转报，**绝不 claim**（BUG-20261203-04）。
+        // claim = `requestPlay` + `updateCurrentSourceType`，原车会把当前音源切到桥身上，
+        // 手机那条 A2DP 通路随即被原车暂停：日志里 claim 之后约 1.7 秒手机就停了，
+        // 用户听到的是「刚连上没声音，过一会儿还自己暂停」。
+        for (pkg in listOf(
+            "com.android.bluetooth",
+            "com.ecarx.btmusic",
+        )) {
+            assertFalse(
+                "蓝牙不该 claim $pkg",
+                MediaBridgePolicy.shouldClaim(
+                    registered = true,
+                    target = pkg,
+                    claimedTarget = null,
+                    nativeSourcePlaying = false,
+                ),
             )
-        )
-        // 已经为蓝牙 claim 过 → 不重复 claim（不跟用户在车机里手动切源打架）
-        assertFalse(
-            MediaBridgePolicy.shouldClaim(
-                registered = true,
-                target = "com.android.bluetooth",
-                claimedTarget = "com.android.bluetooth",
-                nativeSourcePlaying = false,
-            )
-        )
+        }
+        // 但「能桥接」的契约不变：注册 + 转报歌名/播放态/进度照旧，
+        // 仪表上的蓝牙播放状态和方控转发都靠这条链路。
+        assertTrue(MediaBridgePolicy.isBridgeable("com.android.bluetooth"))
+        assertTrue(MediaBridgePolicy.acceptsControl("com.android.bluetooth"))
+        assertTrue(MediaBridgePolicy.isRelayOnly("com.android.bluetooth"))
+        assertTrue(MediaBridgePolicy.isRelayOnly("com.ecarx.btmusic"))
+        // 三方在线播放器不是「只转报」，照旧可以 claim
+        assertFalse(MediaBridgePolicy.isRelayOnly(MediaBridgePolicy.eligiblePackages().first()))
+        assertFalse(MediaBridgePolicy.isRelayOnly(null))
+        assertFalse(MediaBridgePolicy.isRelayOnly(""))
     }
 
     @Test
@@ -565,10 +574,44 @@ class MediaBridgePolicyTest {
                 sourceChanged = true,
             )
         )
+        // 蓝牙来源**一律不 acquire**：哪怕播放态/来源都在变，也不能发 `requestPlay`，
+        // 否则原车把当前音源切走 → 手机 A2DP 被暂停（BUG-20261203-04）。
+        assertFalse(
+            MediaBridgePolicy.shouldAcquire(
+                playing = true,
+                stateChanged = true,
+                sourceChanged = false,
+                source = "com.android.bluetooth",
+            )
+        )
+        assertFalse(
+            MediaBridgePolicy.shouldAcquire(
+                playing = true,
+                stateChanged = true,
+                sourceChanged = true,
+                source = "com.ecarx.btmusic",
+            )
+        )
+        // 三方在线播放器不受这条限制（默认 source = null 时行为也保持原样）
+        assertTrue(
+            MediaBridgePolicy.shouldAcquire(
+                playing = true,
+                stateChanged = true,
+                sourceChanged = false,
+                source = MediaBridgePolicy.eligiblePackages().first(),
+            )
+        )
+        assertTrue(
+            MediaBridgePolicy.shouldAcquire(
+                playing = true,
+                stateChanged = true,
+                sourceChanged = false,
+            )
+        )
     }
 
     @Test
-    fun bluetooth_registerAndClaimSurviveWhilePhonePlays() {
+    fun bluetooth_registersButNeverClaimsWhilePhonePlays() {
         // 蓝牙在放时 `nativeSourcePlaying()` 必须为 false，否则桥一接上手机就
         // `unregister` 让出方控 —— 这正是线上「桌面能放、仪表不显示、切歌没反应」的根因。
         val native = MediaBridgePolicy.hasNativeSourcePlaying(listOf("com.android.bluetooth"))
@@ -581,12 +624,23 @@ class MediaBridgePolicyTest {
                 nativeSourcePlaying = native,
             )
         )
-        assertTrue(
+        // 注册照旧（仪表要显示歌名、方控要能转给手机），但**不 claim**：
+        // claim 会 requestPlay，把手机那条 A2DP 通路暂停掉（BUG-20261203-04）。
+        assertFalse(
             MediaBridgePolicy.shouldClaim(
                 registered = true,
                 target = "com.android.bluetooth",
                 claimedTarget = null,
                 nativeSourcePlaying = native,
+            )
+        )
+        // 播放态一变就想 acquire 的那条路径同样要拦住
+        assertFalse(
+            MediaBridgePolicy.shouldAcquire(
+                playing = true,
+                stateChanged = true,
+                sourceChanged = true,
+                source = "com.android.bluetooth",
             )
         )
         // 手机暂停（会话仍在、没有出声）→ 注册保持、不注销
@@ -625,9 +679,9 @@ class MediaBridgePolicyTest {
     }
 
     @Test
-    fun bluetoothAndOnlineApp_switchClaimTargetBothWays() {
-        // 蓝牙在放 → 接管蓝牙
-        assertTrue(
+    fun bluetoothAndOnlineApp_claimOnlyForOnlineTarget() {
+        // 蓝牙在放 → 不接管（只转报）
+        assertFalse(
             MediaBridgePolicy.shouldClaim(
                 registered = true,
                 target = "com.android.bluetooth",
@@ -635,7 +689,7 @@ class MediaBridgePolicyTest {
                 nativeSourcePlaying = false,
             )
         )
-        // 手机停掉蓝牙、车机上开三方播放器 → 目标变了，允许再 claim 一次
+        // 手机停掉蓝牙、车机上开三方播放器 → 目标变了，允许 claim 一次
         assertTrue(
             MediaBridgePolicy.shouldClaim(
                 registered = true,
@@ -644,8 +698,9 @@ class MediaBridgePolicyTest {
                 nativeSourcePlaying = false,
             )
         )
-        // 反向：从三方播回蓝牙（手机又连上放歌）→ 同样允许
-        assertTrue(
+        // 反向：从三方播回蓝牙（手机又连上放歌）→ **不允许**：这时候 claim
+        // 正好会把刚出声的手机暂停掉，是最典型的「刚连上就被暂停」场景。
+        assertFalse(
             MediaBridgePolicy.shouldClaim(
                 registered = true,
                 target = "com.android.bluetooth",
