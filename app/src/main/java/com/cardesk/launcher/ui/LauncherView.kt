@@ -6203,6 +6203,10 @@ fun toggleCam360() {
     private fun invalidateGlassLayers() {
         if (::statusBar.isInitialized) statusBar.invalidate()
         if (::dock.isInitialized) dock.invalidate()
+        // 全局 Dock 是独立窗口，上面的 `dock.invalidate()` 刷不到它 —— 它的
+        // 「通透极简」底板本身就是这张模糊壁纸，壁纸/日夜变了也得跟着换。
+        runCatching { com.cardesk.launcher.core.dock.GlobalDockService.refreshBackdrop() }
+            .onFailure { Logx.w(LogTags.DOCK, "刷新全局 Dock 底板失败", it) }
         val settingsOpen = settings?.visibility == View.VISIBLE
         if (settingsOpen) {
             settings?.invalidate()
