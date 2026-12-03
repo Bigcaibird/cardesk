@@ -1,8 +1,17 @@
 package com.cardesk.launcher.ui.shell
 
+import android.bluetooth.BluetoothA2dp
 import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothHeadset
+import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
@@ -76,6 +85,41 @@ class SystemStatusSampler(private val context: Context) {
     @Volatile
     private var lastWifiRawRssi: Int = Int.MIN_VALUE
 
+    /** 当前订阅者（广播触发「立刻补采」时要用）。 */
+    private var listener: Listener? = null
+
+    /**
+     * ACL 已连接的设备地址（蓝牙「连上了」的最直接证据）。
+     *
+     * 部分车机的 profile 连接态读不出来（`getProfileConnectionState` 恒为
+     * DISCONNECTED、`getConnectedDevices` 也空），只有 ACL 广播是真的 ——
+     * 这种情况下就靠这里兜底，否则用户手机明明连上了，状态栏还是灰的。
+     */
+    private val aclDevices: MutableSet<String> = java.util.Collections.synchronizedSet(HashSet())
+
+    /** 上一次蓝牙「已连接」口径（变了才打日志，避免 2 秒一条）。 */
+    private var lastBtConnected: Boolean? = null
+
+    /**
+     * 蓝牙连接事件广播（BUG-20261203-01）。
+     *
+     * 除了 ACL 连接/断开，还听 A2DP / HFP 的连接态变化 —— 手机上「连车机」时
+     * 这几条广播的到达时间不一样，任意一条都值得立刻重采一次，
+     * 不能等 2 秒轮询（用户的观感是「连上了图标还没变」）。
+     */
+    private val btReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            val action = intent?.action
+            @Suppress("DEPRECATION")
+            val device = intent?.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE) as? BluetoothDevice
+            when (action) {
+                BluetoothDevice.ACTION_ACL_CONNECTED -> device?.address?.let { aclDevices.add(it) }
+                BluetoothDevice.ACTION_ACL_DISCONNECTED -> device?.address?.let { aclDevices.remove(it) }
+            }
+            poke()
+        }
+    }
+
     /**
      * 启动采样。
      *
@@ -84,52 +128,85 @@ class SystemStatusSampler(private val context: Context) {
     fun start(listener: Listener) {
         if (running) return
         running = true
+        this.listener = listener
         val t = HandlerThread("cardesk-system-status").also { it.start() }
         thread = t
         val h = Handler(t.looper)
         worker = h
+        registerBtEvents()
         h.post(poll(listener))
     }
 
     /** 停止采样。 */
     fun stop() {
         running = false
+        unregisterBtEvents()
+        listener = null
         worker?.removeCallbacksAndMessages(null)
         worker = null
         thread?.quitSafely()
         thread = null
         lastSignature = null
+        lastBtConnected = null
+        aclDevices.clear()
     }
 
     private fun poll(listener: Listener): Runnable = object : Runnable {
         override fun run() {
             if (!running) return
             val h = worker ?: return
-            val snapshot = try {
-                sample()
-            } catch (t: Throwable) {
-                Logx.w(LogTags.SYS, "系统状态采样失败", t)
-                null
-            }
-            if (snapshot != null) {
-                val sig = snapshot.signature()
-                if (sig != lastSignature) {
-                    lastSignature = sig
-                    val rssi = lastWifiRawRssi
-                    // 实车闪屏诊断（第三百零三轮）：签名变化日志带原始 RSSI。
-                    Logx.i(
-                        LogTags.SYS, "系统状态变化",
-                        "status" to sig,
-                        "wifiRssi" to (if (rssi == Int.MIN_VALUE) "n/a" else rssi),
-                    )
-                    // 回调到**主线程**（状态栏是 View，只能在主线程改）。
-                    main.post {
-                        if (running) listener.onStatus(snapshot)
-                    }
-                }
-            }
+            sampleAndEmit(listener)
             if (running) h.postDelayed(this, SAMPLE_INTERVAL_MS)
         }
+    }
+
+    /**
+     * 采一次并「变了才回调」；广播触发的补采也走这里。
+     *
+     * 与 [poll] 分开是为了让广播补采**不额外排一轮定时任务**。
+     */
+    private fun sampleAndEmit(listener: Listener) {
+        val snapshot = try {
+            sample()
+        } catch (t: Throwable) {
+            Logx.w(LogTags.SYS, "系统状态采样失败", t)
+            null
+        } ?: return
+        val sig = snapshot.signature()
+        if (sig == lastSignature) return
+        lastSignature = sig
+        val rssi = lastWifiRawRssi
+        // 实车闪屏诊断（第三百零三轮）：签名变化日志带原始 RSSI。
+        Logx.i(
+            LogTags.SYS, "系统状态变化",
+            "status" to sig,
+            "wifiRssi" to (if (rssi == Int.MIN_VALUE) "n/a" else rssi),
+        )
+        // 回调到**主线程**（状态栏是 View，只能在主线程改）。
+        main.post {
+            if (running) listener.onStatus(snapshot)
+        }
+    }
+
+    /** 广播触发：立刻补采一次（不打断 2 秒轮询）。 */
+    private fun poke() {
+        val l = listener ?: return
+        worker?.post { if (running) sampleAndEmit(l) }
+    }
+
+    private fun registerBtEvents() {
+        val filter = IntentFilter().apply {
+            addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+            addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+            addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
+            addAction(BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED)
+        }
+        runCatching { context.applicationContext.registerReceiver(btReceiver, filter) }
+            .onFailure { Logx.w(LogTags.SYS, "蓝牙连接广播注册失败", "error" to it.javaClass.simpleName) }
+    }
+
+    private fun unregisterBtEvents() {
+        runCatching { context.applicationContext.unregisterReceiver(btReceiver) }
     }
 
     // ------------------------------------------------------------------ 采样
@@ -219,7 +296,22 @@ class SystemStatusSampler(private val context: Context) {
     /**
      * 蓝牙：开没开 / 有没有连上。
      *
-     * 「连上」的口径：**A2DP（音乐）或 通话任一**处于 CONNECTED —— 与参考工程一致。
+     * ## 「连上」的口径（BUG-20261203-01 修）
+     *
+     * 原来是**只**看 `getProfileConnectionState(A2DP / HEADSET)`。
+     * 实车上手机连上了、状态栏还是灰的 —— 说明这两个 profile 态在部分车机上
+     * 读不出来（车机 BT 栈由车厂自管，profile 连接态不一定回吐给三方应用）。
+     *
+     * 现在按**三条证据取或**（任一条成立就算已连接）：
+     *
+     * | 证据 | 来源 | 说明 |
+     * |---|---|---|
+     * | profile | `getProfileConnectionState` | A2DP / HFP 任一 CONNECTED |
+     * | devices | `BluetoothManager.getConnectedDevices` | A2DP / HFP / GATT / GATT_SERVER 任一非空 |
+     * | acl | ACL 广播 | `ACTION_ACL_CONNECTED` 记下的设备地址（见 [aclDevices]） |
+     *
+     * 另外 [btReceiver] 收到连接/断开广播会**立刻补采**，不等 2 秒轮询 ——
+     * 用户手机连上的那一刻图标就该变。
      *
      * 读失败**要说出来**（限频一条）：否则「蓝牙图标一直不出现」，
      * 排查时完全看不出是「蓝牙没开」还是「根本没读到」。
@@ -234,14 +326,56 @@ class SystemStatusSampler(private val context: Context) {
             warnOnce("bt-enabled", "蓝牙开关读不到", "error" to it.javaClass.simpleName)
             false
         }
-        val connected = runCatching {
+        val probe = runCatching { probeConnected(adapter) }.getOrElse {
+            warnOnce("bt-profile", "蓝牙连接态读不到", "error" to it.javaClass.simpleName)
+            BtProbe(profile = false, devices = false, acl = aclDevices.isNotEmpty(), audio = false)
+        }
+        // 连接态翻转落一条 —— 实车排查时能直接看出是哪条证据成立的。
+        if (lastBtConnected != probe.connected) {
+            lastBtConnected = probe.connected
+            Logx.i(
+                LogTags.SYS, "蓝牙连接状态变化",
+                "connected" to probe.connected,
+                "profile" to probe.profile,
+                "devices" to probe.devices,
+                "acl" to probe.acl,
+                "audio" to probe.audio,
+            )
+        }
+        return BtRead(known = true, enabled = enabled, connected = probe.connected)
+    }
+
+    /** 四条连接证据的一次探测结果。 */
+    private data class BtProbe(
+        val profile: Boolean,
+        val devices: Boolean,
+        val acl: Boolean,
+        val audio: Boolean,
+    ) {
+        val connected: Boolean get() = profile || devices || acl || audio
+    }
+
+    /** 探测蓝牙连接态（四条证据各自独立 try/catch，读不到不影响其它几条）。 */
+    private fun probeConnected(adapter: BluetoothAdapter): BtProbe {
+        val profile = runCatching {
             adapter.getProfileConnectionState(BluetoothProfile.A2DP) == BluetoothProfile.STATE_CONNECTED ||
                 adapter.getProfileConnectionState(BluetoothProfile.HEADSET) == BluetoothProfile.STATE_CONNECTED
-        }.getOrElse {
-            warnOnce("bt-profile", "蓝牙连接态读不到", "error" to it.javaClass.simpleName)
-            false
+        }.getOrDefault(false)
+        val manager = runCatching {
+            context.applicationContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+        }.getOrNull()
+        val devices = manager != null && CONNECTED_PROFILES.any { p ->
+            runCatching { manager.getConnectedDevices(p).isNotEmpty() }.getOrDefault(false)
         }
-        return BtRead(known = true, enabled = enabled, connected = connected)
+        // 音频路由里有没有蓝牙设备 —— 车机把「手机已连」落到音频路由上时，
+        // 即使 profile/ACL 都读不到，这条也在。
+        val audio = runCatching {
+            val am = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            am?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.any { d ->
+                d.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || d.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+            } == true
+        }.getOrDefault(false)
+        return BtProbe(profile = profile, devices = devices, acl = aclDevices.isNotEmpty(), audio = audio)
     }
 
     /**
@@ -364,5 +498,18 @@ class SystemStatusSampler(private val context: Context) {
 
         /** 同类告警的最小间隔（毫秒）—— 采样每 2 秒一轮，不限频就是刷屏。 */
         const val WARN_INTERVAL_MS = 60_000L
+
+        /**
+         * 「有没有连着设备」要查的 profile（BUG-20261203-01）。
+         *
+         * 除了音乐（A2DP）与通话（HEADSET），把 GATT / GATT_SERVER 也算上 ——
+         * 车机上还有用 BLE 连手机钥匙、手环的场景，连上了也该算「已连接」。
+         */
+        val CONNECTED_PROFILES = intArrayOf(
+            BluetoothProfile.A2DP,
+            BluetoothProfile.HEADSET,
+            BluetoothProfile.GATT,
+            BluetoothProfile.GATT_SERVER,
+        )
     }
 }
