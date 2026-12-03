@@ -1,16 +1,16 @@
 {
   "schema": 1,
   "channel": "preview",
-  "version": "2.0.17-preview",
-  "versionCode": 4378,
-  "tag": "v2.0.17-preview",
-  "name": "CarDesk 4378 / 2.0.17-preview（开发版）",
-  "notes": "Cardesk 交流反馈群：170220182\n\n1. 修复蓝牙音乐刚连上偶发无声或被自动暂停，以及导航页音乐卡片封面闪烁；\n2. 修复通透极简 Dock 在桌面两页来回切换时透出或叠加原车 Dock 的问题；\n3. 桌面大字歌词改为固定白绿配色，白天与预览场景下更清晰，不再随壁纸取色；\n4. 修复自动 ADB 需要手动开启的问题：开机与回到桌面时自动按顺序开启并回读校验；\n5. 打开「局域网传输」时若热点未开启会自动开启，并在地址就绪后刷新二维码；\n6. Dock 空调温度槽位去掉主驾/副驾文字，温度字号放大并在槽位内居中；\n7. 音乐卡片与 Dock 音乐控件固定歌名宽度，长歌名平滑走马灯滚动，不再挤压收藏与播放按钮；\n8. 修复蓝牙已连接后状态栏蓝牙图标不点亮强调色的问题：改为多证据判定，并在连接广播到达时立即刷新。",
-  "publishedAt": "2026-12-03T07:39:29Z",
+  "version": "2.0.18-preview",
+  "versionCode": 4379,
+  "tag": "v2.0.18-preview",
+  "name": "CarDesk 4379 / 2.0.18-preview（开发版）",
+  "notes": "Cardesk 交流反馈群：170220182\n\n1. 修复蓝牙音乐刚连上偶发无声或被自动暂停，以及导航页音乐卡片封面闪烁；\n2. 修复蓝牙已连接后状态栏蓝牙图标不点亮强调色的问题：改为多证据判定，并在连接广播到达时立即刷新；\n3. 修复通透极简 Dock 在桌面两页来回切换时透出或叠加原车 Dock 的问题；\n4. 桌面大字歌词改为固定白绿配色，白天与预览场景下更清晰，不再随壁纸取色；\n5. 修复自动 ADB 需要手动开启的问题：开机与回到桌面时自动按顺序开启并回读校验；\n6. 打开「局域网传输」时若热点未开启会自动开启，并在地址就绪后刷新二维码；\n7. Dock 空调温度槽位去掉主驾/副驾文字，温度字号放大并在槽位内居中；\n8. 音乐卡片与 Dock 音乐控件固定歌名宽度，长歌名平滑走马灯滚动，不再挤压收藏与播放按钮。",
+  "publishedAt": "2026-12-03T07:44:50Z",
   "apk": {
-    "name": "CarDesk-platform-ecarx-cardesk-4378-preview.apk",
-    "url": "cardesk/preview/CarDesk-platform-ecarx-cardesk-4378-preview.apk",
+    "name": "CarDesk-platform-ecarx-cardesk-4379-preview.apk",
+    "url": "cardesk/preview/CarDesk-platform-ecarx-cardesk-4379-preview.apk",
     "size": 1503389,
-    "sha256": "fcb3d106c2ce56de75c15c0be73f8a1018dcae89180ae740199d0ffdba3c71a4"
+    "sha256": "c6443aad0892766cc485c46e5059bc8bfc7e3e5ac172c27da6a1c196be55059f"
   }
 }
