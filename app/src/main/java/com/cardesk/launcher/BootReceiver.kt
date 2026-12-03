@@ -3,7 +3,6 @@ package com.cardesk.launcher
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import com.cardesk.launcher.core.AdbBridge
 import com.cardesk.launcher.core.Prefs
 import com.cardesk.launcher.core.log.LogTags
 import com.cardesk.launcher.core.log.Logx
@@ -14,12 +13,14 @@ import com.cardesk.launcher.core.log.Logx
  * 第五十五轮顺带承担了「自动 ADB」的自启执行：
  * 设置页那两个开关以前只**记录状态**（勾上就写一下 `adb_enabled`），
  * 注释里说「重启后由 BootReceiver 再尝试」，但 BootReceiver 根本没做。
- * 现在真正接上了：
+ * 现在真正接上了，执行端在 [com.cardesk.launcher.core.AdbAutoStart]：
  *
- * - `adbAuto` → 开机打开调试开关（开发者选项 + USB 调试 + 开发者页面入口）；
- * - `adbWirelessAuto` → 开机再把无线端口切到 5555。
+ * - `adbAuto` → 开调试开关 **并把 USB 功能位切到 ADB**（与手动「开启 USB 调试」同链路）；
+ * - `adbWirelessAuto` → 再把无线端口切到 5555 并确认它真的接受连接。
  *
  * 两个开关都关时，开机不做任何系统设置写入。
+ * 一次开机只成功执行一次；桌面冷启动（`LauncherView`）也调同一个入口，
+ * 因为部分车机冷启动不发 `BOOT_COMPLETED`。
  *
  * 第155轮：拉桌面这件事本身**由设置页的「桌面开机启动」管**了
  * （以前是无条件拉，设置项只写盘没人读 —— 功能一直存在，只是没有开关管它）。
@@ -131,29 +132,25 @@ class BootReceiver : BroadcastReceiver() {
     /**
      * 开机自动打开 ADB（按设置页的两个开关）。
      *
-     * 放在后台线程：写系统设置、切端口、重启 adbd 都会耗时，
-     * 广播主线程被堵住会拖慢开机（也会被系统判 ANR）。
+     * ## 修复 2.0.16-preview「自动 ADB 无效，需手动开启」
+     *
+     * 这里以前只调 `enableDebug()` + `enableWireless()`：写设置、切端口，
+     * **没有切 USB 功能位**。这台车机的 adbd 要等 USB 功能位切到 ADB 才被拉起，
+     * 所以自动链路跑完状态页是「已开启」、电脑却连不上；手动按钮
+     * （`enableUsbSession()` = 开调试 + 切 USB 功能位）才真的通。
+     *
+     * 现在执行链路统一收在 [com.cardesk.launcher.core.AdbAutoStart]：
+     * 与手动按钮同一条链路、内部后台线程、失败退避重试、结果落盘并写日志。
+     * 桌面冷启动（`LauncherView`）也调同一个入口 —— 有些车机（含这台）
+     * 冷启动不发 `BOOT_COMPLETED`，光靠广播就是永远不执行。
      */
     private fun applyAdbAutoStart(context: Context) {
-        val app = context.applicationContext
-        val prefs = Prefs(app)
-        val wantDebug = prefs.adbAuto
-        val wantWireless = prefs.adbWirelessAuto
-        if (!wantDebug && !wantWireless) return
-        Thread {
-            val controller = AdbBridge.AdbRuntime.controller(app)
-            if (wantDebug) {
-                val outcome = controller.enableDebug()
-                AdbBridge.AdbRuntime.logOutcome("开机自动 ADB", outcome)
-            }
-            if (wantWireless) {
-                val outcome = controller.enableWireless()
-                AdbBridge.AdbRuntime.logOutcome("开机自动无线 ADB", outcome)
-            }
-        }.apply {
-            name = "adb-boot"
-            isDaemon = true
-        }.start()
+        runCatching {
+            com.cardesk.launcher.core.AdbAutoStart.apply(
+                context,
+                com.cardesk.launcher.core.AdbAutoStart.TRIGGER_BOOT,
+            )
+        }.onFailure { Logx.w(LogTags.SYS, "开机自动 ADB 触发失败", it) }
     }
 
 }
