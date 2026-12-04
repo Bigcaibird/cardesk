@@ -383,6 +383,16 @@ object MediaBridgePolicy {
         playingPackages.any { isNativeSource(it) }
 
     /**
+     * 有没有**我们能桥接的来源**正在出声（第203轮，纯逻辑，可单测）。
+     *
+     * 用于修正「用户锁了车机自带音源」和「实际在放的是别的来源」打架的情况：
+     * 只要当前真正在出声的是三方在线播放器或系统蓝牙音乐，就不该因为一个
+     * **偏好锁**而让出方控 —— 那样手机会被暂停、仪表也切不了歌。
+     */
+    fun hasBridgeablePlaying(playingPackages: Collection<String>): Boolean =
+        playingPackages.any { isBridgeable(it) }
+
+    /**
      * 当前是否应向车机自带音源（爱趣听等）**让出**原车 MediaCenter 控制权（主动 `unregister`）。
      *
      * 实测原车 `ecarx.xsf.mediacenter`（`MediaCenterServiceManager`）：
@@ -393,7 +403,12 @@ object MediaBridgePolicy {
      * 任一条件成立即应让出：
      * 1. 有车机自带音源正在出声（[playingPackages] 含非白名单包，系统蓝牙音乐除外）；
      * 2. 当前桌面绑定的会话就是车机自带音源（例如车机自带播放器正在播或刚暂停）；
-     * 3. 用户显式锁定了车机自带音源（例如选了「多媒体」）。
+     * 3. 用户显式锁定了车机自带音源，**且当前没有任何可桥接来源在放**（第203轮收紧）。
+     *
+     * 第 3 条的 `&&` 很关键：锁只是「优先用哪个 App」的偏好，不是「永远把方控交给它」。
+     * 真车诊断包（4381）里默认媒体源=蓝牙，却因为蓝牙/USB 被解析成了车机自带
+     * App 的包名而锁上它 → 明明在放蓝牙，桥仍永久让出（registered=false、
+     * callbackCount=0）→ 仪表切歌完全没反应。现在只要蓝牙/三方在出声就不让。
      *
      * 蓝牙音乐三条都不算 —— 它由我们转报，让出反而会让仪表彻底没有它
      * （原车没有它的 MediaCenter 客户端）。
@@ -404,7 +419,7 @@ object MediaBridgePolicy {
         lockedPkg: String?,
     ): Boolean = hasNativeSourcePlaying(playingPackages) ||
         isNativeSource(activeSessionPkg) ||
-        isNativeSource(lockedPkg)
+        (isNativeSource(lockedPkg) && !hasBridgeablePlaying(playingPackages))
 
     /**
      * 原车焦点被**别的来源**拿走了没有（`onMediaCenterFocusChanged` 用）。
@@ -433,6 +448,8 @@ object MediaBridgePolicy {
         "sourceKind",
         "source",
         "controlTarget",
+        // 第203轮：样本清空后，方控回退用的最后已知来源。
+        "lastBridgeableSource",
         "title",
         // 第134轮：仪表有没有图 —— 真车排障第一眼就要看这两行。
         "artwork",
@@ -455,6 +472,7 @@ object MediaBridgePolicy {
         "sourceKind" -> "当前来源类型"
         "source" -> "当前来源包名"
         "controlTarget" -> "兜底方控目标"
+        "lastBridgeableSource" -> "最后已知可桥接来源"
         "title" -> "当前歌名"
         "artwork" -> "仪表封面 Uri"
         "artworkSource" -> "封面来源"
