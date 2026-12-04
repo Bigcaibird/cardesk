@@ -26,6 +26,7 @@ import com.cardesk.launcher.MainActivity
 import com.cardesk.launcher.core.log.LogTags
 import com.cardesk.launcher.core.log.Logx
 import com.cardesk.launcher.core.Palette
+import com.cardesk.launcher.core.PipFocusPolicy
 import com.cardesk.launcher.core.Palettes
 import com.cardesk.launcher.core.NavSlot
 import com.cardesk.launcher.core.NavSlots
@@ -1775,6 +1776,13 @@ class LauncherView(context: Context) : FrameLayout(context) {
             // 占位可点 → 打开画中画应用选择器（可点）
             pip.onPickApp = { showPipPicker(false) }
             pipSecondary.onPickApp = { showPipPicker(true) }
+            // 副画的承载应用**真的启动落地**之后，把焦点回收给主画。
+            //
+            // Android 9 全局只有一个 resumed 槽：副画这条 `startActivity` 一落地，
+            // 焦点就跑到副画的虚拟屏上，主画的地图立刻 `onPause`（地图销毁渲染面 →
+            // 黑/白屏）。主画必须在这之后补一次 `setFocusedStack` 把自己抢回来。
+            // 启动是异步的（等 surface 就绪），所以只能挂回调，不能靠固定延迟猜。
+            pipSecondary.onHostAppLaunched = { pip.reclaimFocus("副画启动后") }
             // 画中画上方三个点
             // 单击 → 左右换位并保存；长按 → 打开画中画应用选择器。
             onPipSwapSides = { navPage.toggleSidesSwapped() }
@@ -2049,6 +2057,18 @@ class LauncherView(context: Context) : FrameLayout(context) {
             "pkg" to mainPkg, "pkg2" to subPkg,
             "dual" to dual,
         )
+        // —— 双画焦点角色（PipFocusPolicy）——
+        //
+        // 必须在任何 show/hide **之前**落定：`show()` → `embedActivityView()` →
+        // `bindSurfaceWakeListeners()` 会排唤醒，角色晚一步，副画就可能先抢到一次焦点，
+        // 主画的地图就被按下去（白屏 / 黑屏）。
+        //
+        // 单画时这块逻辑是「空转」的：`dualPip = false` ⇒ [PipFocusPolicy.mayWake]
+        // 恒真 —— 与没有双画之前的版本**行为完全一致**。
+        navPage.pip.focusRole = PipFocusPolicy.Role.MAIN
+        navPage.pip.dualPip = dual
+        navPage.pipSecondary.focusRole = PipFocusPolicy.Role.SECONDARY
+        navPage.pipSecondary.dualPip = dual
         // 默认就是 true ——
         // 主画**只要选了应用**就在导航页地图卡承载，没有额外的「画中画可见」开关。
         // （我们之前多了一个自造的可见开关，导致选完应用画中画不显示。）
@@ -2086,6 +2106,20 @@ class LauncherView(context: Context) : FrameLayout(context) {
                 // 第225轮：与主画一样，非导航页时藏起承载层（不拆）
                 navPage.pipSecondary.setContentVisible(page == PAGE_NAV)
             }
+        }
+        // —— 双画布局落定 → 把焦点**明确地**收回主画 ——
+        //
+        // 上面两块 `show()` 是「主画先、副画后」，副画那条 `startActivity`
+        // 会把全局焦点拿到自己身上（Android 9 单 resumed）。副画的启动回调
+        // （`onHostAppLaunched`）会触发一次回收，但那条路只在**真的下发启动**时才有；
+        // 已经承载着、只是重新进入导航页 / 改布局时不会有回调 —— 这里补一条。
+        //
+        // 条件用 [PipFocusPolicy.shouldReclaim]：双画、两块都真有内容。
+        // 副画是占位 / 与主画同应用时没有独立承载面，也就没人抢焦点。
+        // `reclaimFocus` 自己会过角色闸，单画下是空操作。
+        val secondaryHasContent = dual && subPkg.isNotBlank() && subPkg != mainPkg
+        if (PipFocusPolicy.shouldReclaim(dual, mainPkg.isNotBlank(), secondaryHasContent)) {
+            navPage.pip.reclaimFocus("双画布局落定")
         }
     }
 

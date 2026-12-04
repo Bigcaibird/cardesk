@@ -137,7 +137,7 @@ object ActivityEmbed {
     }
 
     /** 试着把 [pkg] 嵌进来；失败返回 null。 */
-    fun embed(context: Context, pkg: String): View? {
+    fun embed(context: Context, pkg: String, onStarted: (() -> Unit)? = null): View? {
         // 注意：**这里不能按 SDK 版本拦截**。
         //
         // `android.app.ActivityView` 在 Android 9（API 28）上就已经存在（@hide 的系统类），
@@ -183,7 +183,7 @@ object ActivityEmbed {
             //    那样回调和兜底都会启动一次，应用被拉起两个实例；
             // 2) 承载面没就绪就启动 → 应用被拉到默认显示器全屏抢屏（见类注释）。
             // 所以统一走 [ReadyStarter]：轮询到承载面就绪再启动，且**只启动一次**。
-            val starter = ReadyStarter(view, intent, pkg)
+            val starter = ReadyStarter(view, intent, pkg, onStarted)
             attachReadyCallback(view, starter)
             attachSurfaceCallback(view, starter)
             synchronized(starters) { starters[view] = starter }
@@ -616,6 +616,13 @@ object ActivityEmbed {
         private val view: View,
         private val intent: Intent,
         private val pkg: String,
+        /**
+         * 启动**真正下发**之后的回调（`startActivity` 已返回，task 已落在虚拟屏上）。
+         *
+         * 双画用它回收焦点：启动是异步的（等 surface 就绪），订阅方需要知道
+         * 「副画这一刻才真的抢走了焦点」，才能把主画的地图唤回来。
+         */
+        private val onStarted: (() -> Unit)? = null,
     ) {
         /** 回调是否挂上了（挂上了就优先等回调，轮询只做兜底）。 */
         var callbackAttached: Boolean = false
@@ -813,7 +820,7 @@ object ActivityEmbed {
                 "times" to surfaceCreatedCount,
                 "state" to state,
             )
-            handler.post { startActivity(view, intent) }
+            handler.post { launch() }
         }
 
         /** surface 被销毁（切页 / 桌面退到后台）。 */
@@ -852,10 +859,22 @@ object ActivityEmbed {
                     "w" to view.width,
                     "h" to view.height,
                 )
-                startActivity(view, intent)
+                launch()
                 return
             }
             reschedule(reason)
+        }
+
+        /**
+         * 下发启动 + 通知订阅方。
+         *
+         * 两个调用点（首次就绪、surface 重建后重拉）都必须走这里，
+         * 否则「副画重拉」那条路就不会触发主画的焦点回收 —— 而那正是
+         * 「双画开着、副画自愈一次之后主画地图黑掉」的路径。
+         */
+        private fun launch() {
+            startActivity(view, intent)
+            onStarted?.invoke()
         }
 
         private fun reschedule(reason: String) {
