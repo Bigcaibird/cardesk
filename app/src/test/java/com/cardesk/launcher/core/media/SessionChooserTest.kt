@@ -44,6 +44,33 @@ class SessionChooserTest {
         assertEquals("com.a", SessionChooser.choose(listOf(media, normal), null, 300)?.pkg)
     }
 
+    @Test
+    fun choose_audibleBackgroundPlaybackWinsOverNewerSilentSession() {
+        // 第203轮回归：目标 App 退到后台（界面不在前）但真的在放，
+        // 不能被另一个「更新时间更新、只是挂着」的会话顶掉 ——
+        // 否则仪表显示的就不是正在出声的那首。
+        val background = SessionCandidate(
+            pkg = "com.a",
+            playing = true,
+            hasMetadata = true,
+            updatedAt = 100,
+            active = true,
+            audible = true,
+        )
+        val newerSilent = SessionCandidate(
+            pkg = "com.b",
+            playing = false,
+            hasMetadata = true,
+            updatedAt = 2_000,
+            active = false,
+            audible = false,
+        )
+        assertEquals(
+            "com.a",
+            SessionChooser.choose(listOf(newerSilent, background), null, 3_000)?.pkg,
+        )
+    }
+
     /** 256-270 +:292-297 —— 同为「有元数据」时非 mediacenter 优先。 */
     @Test
     fun choose_mediaCenterIsDownweightedAmongMetadataSessions() {

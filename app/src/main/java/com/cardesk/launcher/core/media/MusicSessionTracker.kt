@@ -1867,6 +1867,11 @@ class MusicSessionTracker private constructor() {
     /** 上一次推给桥的播放态：播放/暂停一变就**绕过节流**立刻推。 */
     private var bridgeLastPushPlaying = false
 
+    /** 第203轮：无会话切歌去重 —— 上一条动作 / 目标 / 时刻。 */
+    private var bridgeLastSkipAction = ""
+    private var bridgeLastSkipTarget = ""
+    private var bridgeLastSkipAt = 0L
+
     /** 桥是否启用（对应设置页 `session_bridge_enabled`，默认关）。 */
     private var bridgeEnabled = false
 
@@ -1929,6 +1934,15 @@ class MusicSessionTracker private constructor() {
             //   - 来源还活着 → 只发定向播放事件（不打开界面）；
             //   - 用户主动选源 → 允许拉起。
             if (action != MediaButtonTransport.ACTION_PLAY) {
+                // 第203轮：没有 controller ≠ 命令过期。上一首/下一首先按
+                // 「当前来源 / 最后已知来源」定向，退不回来再走通用媒体键；
+                // 同一条命令 300ms 内只发一次（原车可能重复回调）。
+                if (
+                    action == MediaButtonTransport.ACTION_NEXT ||
+                    action == MediaButtonTransport.ACTION_PREVIOUS
+                ) {
+                    return routeSkipWithoutSession(action, source)
+                }
                 Logx.i(
                     LogTags.MEDIA, "OEM 方控回调已过期，忽略",
                     "action" to action, "source" to source,
@@ -2915,6 +2929,66 @@ class MusicSessionTracker private constructor() {
     }
 
     /** 无会话时走 AudioManager。 */
+    /**
+     * 第203轮：没有可控制会话时的切歌落点（上一首 / 下一首）。
+     *
+     * 真车（BUG-20261202-04）上蓝牙音乐在放，但 controller 在屏幕熄灭 / 会话重建后
+     * 会短暂为空；旧逻辑把这类回调当「过期」直接丢掉，于是仪表显示着歌、切歌没反应。
+     * 现在：
+     * 1. 目标 = 当前来源包名，空则用最后已知会话包名；
+     * 2. 目标可桥接且有启动入口 → 包名定向媒体键（只叫醒它，不打开界面）；
+     * 3. 否则 → 通用媒体键（蓝牙经系统 AVRCP 回到手机）；
+     * 4. 同动作同目标 300ms 内去重。
+     *
+     * 只处理上一首/下一首：无会话时的播放/暂停仍交给原逻辑（不拉起播放器）。
+     *
+     * @return true = 这条命令已经被处理（含去重丢弃）
+     */
+    private fun routeSkipWithoutSession(action: String, source: String): Boolean {
+        val rawTarget = MediaBridgeRoute.target(source, lastMusicPkg)
+        // lastMusicPkg 可能是上一次绑定过的车机自带音源；只对它认识的桥接来源下命令。
+        val target = if (MediaBridgePolicy.isBridgeable(rawTarget)) rawTarget else ""
+        val installed = target.isNotEmpty() && isPackageInstalled(target)
+        val route = MediaBridgeRoute.route(false, target, installed)
+        val now = SystemClock.uptimeMillis()
+        if (
+            !MediaBridgeRoute.shouldAccept(
+                action, target, now,
+                bridgeLastSkipAction, bridgeLastSkipTarget, bridgeLastSkipAt,
+            )
+        ) {
+            Logx.i(
+                LogTags.MEDIA, "OEM 方控切歌：重复命令，忽略",
+                "action" to action, "target" to target, "at" to now,
+            )
+            return true
+        }
+        bridgeLastSkipAction = action
+        bridgeLastSkipTarget = target
+        bridgeLastSkipAt = now
+        val key = MediaButtonTransport.keyFor(action, playing = false)
+        if (key == KeyEvent.KEYCODE_UNKNOWN) return false
+        return when (route) {
+            MediaBridgeRoute.Route.TARGETED -> {
+                sendOrderedMediaButton(target, key)
+                Logx.i(
+                    LogTags.MEDIA, "OEM 方控切歌：包名定向",
+                    "action" to action, "target" to target, "lastKnown" to lastMusicPkg,
+                )
+                true
+            }
+            MediaBridgeRoute.Route.GENERIC -> {
+                dispatchMediaKey(key, "OEM 方控无会话回退")
+                Logx.i(
+                    LogTags.MEDIA, "OEM 方控切歌：通用媒体键",
+                    "action" to action, "target" to target, "lastKnown" to lastMusicPkg,
+                )
+                true
+            }
+            MediaBridgeRoute.Route.SESSION -> false
+        }
+    }
+
     private fun dispatchMediaKey(keyCode: Int, reason: String = "无会话回退") {
         // 排障场景：车机上按了没反应 —— 这里能看到是不是走了「按键接管」这条路
         Logx.i(
