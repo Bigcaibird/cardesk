@@ -7,7 +7,6 @@ import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import com.cardesk.launcher.core.log.LogTags
 import com.cardesk.launcher.core.log.Logx
 
@@ -2140,8 +2139,9 @@ class MusicController private constructor() {
 
     // ---------------------------------------------------------------- controls
 
-    /** 上一次媒体键**真正处理成功**的时间（两条路去重，见 [MediaKeyPolicy]）。 */
-    private var lastMediaKeyAt = 0L
+    /** 上一次媒体键**真正处理**的物理按下：`(keyCode, downTime)`（见 [MediaKeyPolicy.isSamePhysicalEvent]）。 */
+    private var lastMediaKeyCode = 0
+    private var lastMediaKeyDownTimeMs = 0L
 
     fun playPause(source: String = "界面") = MusicSessionTracker.get().playPause(source)
 
@@ -2154,48 +2154,38 @@ class MusicController private constructor() {
      * 那是 [playPause] 的 UI 语义（用户点了播放键），不是按键语义。
      * 没有可控制对象时返回 `false`，让按键继续交给系统处理。
      *
-     * 第三方音乐应用没有 MediaSession，但它的广播样本（[track]）在时，
-     * 仍然可以用它自己的三方协议切换。
+     * 第 333 轮返工：只对**有活动会话**的目标生效；没有会话一律返回 false
+     * （`MediaKeyRoute` 会把它当成 CONSUME，不转发、不拉起播放器）。
+     * 这里也删掉了 QQ 车机版的广播特判 —— 那条通道走 `startActivity(ACTION_VIEW)`，
+     * 正是「按一下媒体键就把 QQ 音乐拉到台前」的根因。
      *
      * @param source 这条按键从哪来（Activity / 有序广播），只用于日志
+     * @param downTimeMs 本条 `KeyEvent.downTime`：同一次物理按下从多条路到达时相同
      * @return true = 已处理（消费掉这条按键）；false = 放行给系统
      */
-    fun toggleFromMediaKey(source: String): Boolean {
-        val now = SystemClock.uptimeMillis()
-        // 同一次按下常从 Activity + 有序广播两条路到达：窗口内只认第一次。
-        if (MediaKeyPolicy.isDuplicate(now, lastMediaKeyAt)) {
-            Logx.d(LogTags.MEDIA, "媒体键：去重窗口内重复，吞掉", "source" to source)
+    fun toggleFromMediaKey(source: String, downTimeMs: Long = 0L): Boolean {
+        if (isSameMediaKeyEvent(MediaKeyPolicy.KEYCODE_MEDIA_PLAY_PAUSE, downTimeMs)) {
+            Logx.d(
+                LogTags.MEDIA, "媒体键：同一次物理按下的另一条路，吞掉",
+                "source" to source, "downTime" to downTimeMs,
+            )
             return true
         }
         val tracker = MusicSessionTracker.get()
         val pkg = tracker.controllablePackage()
-        if (pkg != null) {
-            lastMediaKeyAt = now
-            Logx.i(LogTags.MEDIA, "媒体键：切换当前会话", "source" to source, "pkg" to pkg)
-            tracker.playPause(source)
-            return true
-        }
-        // 第三方音乐应用没有会话，但广播样本还在 → 走它自己的协议切换。
-        val t = track
-        if (t?.pkg == QqBroadcast.PACKAGE) {
-            val action = if (t.playing) {
-                MediaButtonTransport.ACTION_PAUSE
-            } else {
-                MediaButtonTransport.ACTION_PLAY
-            }
-            val ok = sendQqControl(action)
-            if (ok) lastMediaKeyAt = now
+        if (pkg == null) {
             Logx.i(
-                LogTags.MEDIA, "媒体键：第三方音乐应用广播切换",
-                "source" to source, "action" to action, "playing" to t.playing, "ok" to ok,
+                LogTags.MEDIA, "媒体键：没有活动会话，吞掉（不拉起播放器）",
+                "source" to source,
             )
-            return ok
+            return false
         }
-        Logx.i(
-            LogTags.MEDIA, "媒体键：没有活动会话，放行（不拉起播放器）",
-            "source" to source,
-        )
-        return false
+        rememberMediaKey(MediaKeyPolicy.KEYCODE_MEDIA_PLAY_PAUSE, downTimeMs)
+        Logx.i(LogTags.MEDIA, "媒体键：切换当前会话", "source" to source, "pkg" to pkg)
+        // 关键：不能走 playPause() —— 那里有 800ms 连点仲裁，会把 201ms 的
+        // 第二次按键当成手抖吞掉；媒体键的连按是两次独立意图。
+        tracker.playPauseFromMediaKey(source)
+        return true
     }
 
     /**
@@ -2203,41 +2193,54 @@ class MusicController private constructor() {
      *
      * 与 [toggleFromMediaKey] 同一条红线：没有会话时不下发、不拉起播放器。
      *
+     * @param downTimeMs 本条 `KeyEvent.downTime`，用于识别同一次物理按下的多条路
      * @return 是否真的下发了控制命令
      */
-    fun setPlayingFromMediaKey(desired: Boolean): Boolean {
+    fun setPlayingFromMediaKey(desired: Boolean, downTimeMs: Long = 0L): Boolean {
+        val keyCode = if (desired) {
+            MediaKeyPolicy.KEYCODE_MEDIA_PLAY
+        } else {
+            MediaKeyPolicy.KEYCODE_MEDIA_PAUSE
+        }
+        if (isSameMediaKeyEvent(keyCode, downTimeMs)) {
+            Logx.d(
+                LogTags.MEDIA, "媒体键（绝对语义）：同一次物理按下的另一条路，吞掉",
+                "desired" to desired, "downTime" to downTimeMs,
+            )
+            return true
+        }
         val tracker = MusicSessionTracker.get()
         val pkg = tracker.controllablePackage()
         if (pkg == null) {
-            // 第三方音乐应用没有会话、但广播样本还在：它的绝对播放/暂停走自己的协议。
-            val t = track
-            if (t?.pkg == QqBroadcast.PACKAGE) {
-                val action = if (desired) {
-                    MediaButtonTransport.ACTION_PLAY
-                } else {
-                    MediaButtonTransport.ACTION_PAUSE
-                }
-                val ok = sendQqControl(action)
-                Logx.i(
-                    LogTags.MEDIA, "媒体键（绝对语义）：第三方音乐应用广播通道",
-                    "desired" to desired, "action" to action, "ok" to ok,
-                )
-                return ok
-            }
             Logx.i(
-                LogTags.MEDIA, "媒体键（绝对语义）：没有活动会话，忽略",
+                LogTags.MEDIA, "媒体键（绝对语义）：没有活动会话，吞掉（不拉起播放器）",
                 "desired" to desired,
             )
             return false
         }
-        val sent = tracker.setPlaying(desired)
+        rememberMediaKey(keyCode, downTimeMs)
+        // 只对已绑定的会话下发；即使状态已经满足也不碰 playWithoutSession 的拉起分支。
+        tracker.setPlayingFromMediaKey(desired)
         Logx.i(
             LogTags.MEDIA, "媒体键（绝对语义）：设置播放态",
-            "desired" to desired, "pkg" to pkg, "commandSent" to sent,
+            "desired" to desired, "pkg" to pkg,
         )
-        // **有会话就归我们**：即使已经是目标状态（`setPlaying` 返回 false = 没发命令），
+        // **有会话就归我们**：即使已经是目标状态（没发命令），
         // 这条按键也要消费掉，否则系统可能把它转给别的播放器。
         return true
+    }
+
+    private fun isSameMediaKeyEvent(keyCode: Int, downTimeMs: Long): Boolean =
+        MediaKeyPolicy.isSamePhysicalEvent(
+            keyCode = keyCode,
+            downTimeMs = downTimeMs,
+            lastKeyCode = lastMediaKeyCode,
+            lastDownTimeMs = lastMediaKeyDownTimeMs,
+        )
+
+    private fun rememberMediaKey(keyCode: Int, downTimeMs: Long) {
+        lastMediaKeyCode = keyCode
+        lastMediaKeyDownTimeMs = downTimeMs
     }
 
     /**

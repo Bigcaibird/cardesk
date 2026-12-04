@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
+import com.cardesk.launcher.core.media.MediaKeyRuntime
 import com.cardesk.launcher.core.media.MusicController
 import com.cardesk.launcher.vehicle.VehicleController
 import java.io.File
@@ -548,6 +549,19 @@ object Diagnostics {
                 sb.append("当前媒体源: ").append(p.musicSource).append('\n')
             }
         }.onFailure { sb.append("媒体诊断读取失败: ").append(it.message).append('\n') }
+
+        // 第332轮：**媒体键接管**。
+        //
+        // 真车两个 bug（旋钮第一下拉起音乐 App / 旋钮不能暂停）都发生在
+        // 「MediaSession 所有权」这一层：桌面有没有 active 会话、按键从哪条路来、
+        // 决策是 HANDLE 还是 CONSUME、有没有真的下发成功。日志里一次按键有很多行，
+        // 这里直接给计数与最后一条，排障时不用再翻日志。
+        sb.append("\n---- 媒体键接管（第332轮）----\n")
+        runCatching {
+            for ((k, v) in MediaKeyRuntime.snapshot()) {
+                sb.append(k).append(": ").append(v).append('\n')
+            }
+        }.onFailure { sb.append("媒体键接管读取失败: ").append(it.message).append('\n') }
 
         // 系统里的**全部**媒体会话（`dumpsys media_session`）。
         // 这一条能一击分清「QQ 音乐压根没会话」和「有会话但没发布播放态」。
