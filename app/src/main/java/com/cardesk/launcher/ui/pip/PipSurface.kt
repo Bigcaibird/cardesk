@@ -26,6 +26,7 @@ import android.widget.TextView
 import com.cardesk.launcher.core.HomeForeground
 import com.cardesk.launcher.core.HostTaskDisplay
 import com.cardesk.launcher.core.Palette
+import com.cardesk.launcher.core.PipFocusPolicy
 import com.cardesk.launcher.core.PipRenderPlan
 import com.cardesk.launcher.core.PipResumeWake
 import com.cardesk.launcher.core.Shape
@@ -73,6 +74,28 @@ class PipSurface(context: Context, private val pal: Palette) : FrameLayout(conte
 
     /** 点占位（是 `clickable=true`）时回调。 */
     var onPickApp: (() -> Unit)? = null
+
+    /**
+     * 本承载面在双画布局里的**焦点角色**（见 [PipFocusPolicy]）。
+     *
+     * 默认 [PipFocusPolicy.Role.MAIN] —— 单画时两块都是「主画」，行为与老版本一致。
+     * 双画时 [com.cardesk.launcher.ui.LauncherView] 会把副画置为
+     * [PipFocusPolicy.Role.SECONDARY]，副画从此不再主动抢焦点。
+     */
+    var focusRole: PipFocusPolicy.Role = PipFocusPolicy.Role.MAIN
+
+    /** 当前是否是双画布局（两块都真的挂着应用）。 */
+    var dualPip: Boolean = false
+
+    /**
+     * 承载应用**真正 `startActivity` 落地**时回调（不是「请求启动」）。
+     *
+     * 双画用它做焦点回收：副画的那条启动一旦落地，全局焦点就跑到副画上、
+     * 主画的地图立刻被 `onPause`。主画必须在这之后补一次唤醒把自己抢回来 ——
+     * 这个回调就是那个「之后」的唯一可靠时刻（启动是异步的，
+     * 固定延迟猜不准，见 [PipFocusPolicy.DUAL_RECLAIM_DELAY_MS] 的注释）。
+     */
+    var onHostAppLaunched: (() -> Unit)? = null
 
     /**
      * 画中画圆角半径（**设计坐标 px**）。
@@ -454,7 +477,10 @@ class PipSurface(context: Context, private val pal: Palette) : FrameLayout(conte
      * @return true = `ActivityView` 嵌入成功
      */
     private fun embedActivityView(pkg: String, label: String): Boolean {
-        val view = ActivityEmbed.embed(context, pkg) ?: return false
+        // `onStarted`：承载应用真的 `startActivity` 落地那一刻（ReadyStarter 内部，
+        // 回调/轮询两条路都会走到）。双画用它把焦点回收给主画 —— 见 [onHostAppLaunched]。
+        val view = ActivityEmbed.embed(context, pkg, onStarted = { onHostAppLaunched?.invoke() })
+            ?: return false
         content = view
         ready = true
         activeMode = PipRenderPlan.Mode.LAYER
@@ -514,6 +540,9 @@ class PipSurface(context: Context, private val pal: Palette) : FrameLayout(conte
             ActivityEmbed.bindHostedDisplay(host.view, displayId)
             HostTaskMigration.schedule(host.view, pkg)
             post { syncVirtualDisplay() }
+            // 这一条回调是在 `launch(id)` **之后**发的（见 PipMirrorHost.ensureDisplay），
+            // 即承载应用的 startActivity 已经落到虚拟屏上 —— 双画焦点回收的时机。
+            onHostAppLaunched?.invoke()
         }
         startWatchdog()
         Logx.event(
@@ -1044,7 +1073,27 @@ class PipSurface(context: Context, private val pal: Palette) : FrameLayout(conte
             return
         }
         if (!ready || content == null || packageName.isBlank()) return
-        if (!contentVisible || !HomeForeground.isOnScreen) return
+        if (!contentVisible || !HomeForeground.isOnScreen) {
+            // —— 真退出，但这一刻画中画不可见 / 桌面不在屏上 ——
+            //
+            // 以前这里**直接 return**，这次退出就彻底丢了：`needsResumeWake` 没记，
+            // 用户切回导航页时 `setContentVisible(true)` 也不会补唤醒，
+            // 于是画中画一直黑到看门狗（或用户点一下）。
+            //
+            // 现在只**记账**：不排唤醒（潜台词是「不许在看不见的时候抢焦点」），
+            // 等 `setContentVisible(true)` / `onHostStarted()` 那两条正常的
+            // 可见态路径把欠的这一次补上。
+            needsResumeWake = true
+            Logx.i(
+                LogTags.NAV_UI,
+                "外部全屏窗口退出：承载面当前不可见，记账等回到导航页",
+                "pkg" to packageName,
+                "role" to role,
+                "contentVisible" to contentVisible,
+                "onScreen" to HomeForeground.isOnScreen,
+            )
+            return
+        }
         lastOverlayWakeAt = now
         Logx.i(
             LogTags.NAV_UI,
@@ -1098,6 +1147,26 @@ class PipSurface(context: Context, private val pal: Palette) : FrameLayout(conte
     }
 
     private fun scheduleResumeWake(tag: String, delayMs: Long) {
+        // —— 双画焦点闸（PipFocusPolicy）——
+        //
+        // Android 9 全局只有一个 resumed Activity，唤醒一块画中画 = 把另一块按下去。
+        // 双画下如果让副画也唤醒，副画永远最后执行（refreshPip / 360 回调都是主画先、
+        // 副画后），主画的地图就永远是「被暂停的那一块」→ 黑屏。
+        //
+        // 所以副画在这里**只记账、不排唤醒**：needsResumeWake 留着，
+        // 等它成为主画（双画关闭 / 换位）那一轮再补。
+        if (!PipFocusPolicy.mayWake(focusRole, dualPip)) {
+            needsResumeWake = true
+            handler.removeCallbacks(resumeWakeRunnable)
+            Logx.d(
+                LogTags.NAV_UI,
+                "副画不抢焦点：唤醒记账，等成为主画再补",
+                "pkg" to packageName,
+                "role" to role,
+                "tag" to tag,
+            )
+            return
+        }
         resumeWakeTag = tag
         resumeWakeRetries = 0
         handler.removeCallbacks(resumeWakeRunnable)
@@ -1108,8 +1177,45 @@ class PipSurface(context: Context, private val pal: Palette) : FrameLayout(conte
         }
     }
 
+    /**
+     * 主动**回收焦点**（双画布局落定 / 副画启动落地 / 覆盖层退出后调用）。
+     *
+     * 只给主画用：内部仍会过 [PipFocusPolicy.mayWake] 那道闸，
+     * 所以对副画调用是安全的空操作（不会抢走主画的焦点）。
+     *
+     * 与普通唤醒的区别只是「不要求之前发生过 surface 销毁」——
+     * 焦点被别人抢走时 `needsResumeWake` 是 false，但地图确实已经 `onPause` 了。
+     */
+    fun reclaimFocus(tag: String, delayMs: Long = PipFocusPolicy.DUAL_RECLAIM_DELAY_MS) {
+        if (!ready || content == null || packageName.isBlank()) return
+        if (!PipFocusPolicy.mayWake(focusRole, dualPip)) return
+        needsResumeWake = true
+        Logx.i(
+            LogTags.NAV_UI,
+            "画中画回收焦点（补一次 onResume）",
+            "pkg" to packageName,
+            "role" to role,
+            "tag" to tag,
+            "delay" to delayMs,
+        )
+        scheduleResumeWake(tag, delayMs)
+    }
+
     private val resumeWakeRunnable: Runnable = object : Runnable {
         override fun run() {
+            // 排进队列之后布局可能又变了（单画 → 双画 / 主副换位）：
+            // 执行前再判一次，别拿「排队时的角色」去抢焦点。
+            if (!PipFocusPolicy.mayWake(focusRole, dualPip)) {
+                needsResumeWake = true
+                Logx.d(
+                    LogTags.NAV_UI,
+                    "副画不抢焦点：执行前撤回唤醒并记账",
+                    "pkg" to packageName,
+                    "role" to role,
+                    "tag" to resumeWakeTag,
+                )
+                return
+            }
             val v = content
             val should = PipResumeWake.shouldWake(
                 needsWake = needsResumeWake,
@@ -1457,6 +1563,13 @@ class PipSurface(context: Context, private val pal: Palette) : FrameLayout(conte
             darkBlankCanMeanLost = PipBlackHeal.darkBlankCanMeanLost(activeMode),
             // 覆盖层显示期间一律不动手（看门狗已提前 return，这里是二次保险）。
             externalOverlayOn = lastExternalOverlayOn == true,
+            // —— 双画焦点闸 ——
+            //
+            // 双画下副画被暂停是**布局的常态**（Android 9 只有一个 resumed 槽）：
+            // 它的黑帧 / 盲帧 / 空帧都是「预期停画」，不是故障。
+            // 若在这里自愈（重启 / 重建），动作本身会 `startActivity` 抢焦点，
+            // 反而把主画的地图按下去 —— 用户报的「双画一开地图就黑」正是这么来的。
+            focusSuspended = PipFocusPolicy.focusSuspended(focusRole, dualPip),
         )
         when (decision.action) {
             PipBlackHeal.Action.NONE -> return
