@@ -2146,6 +2146,15 @@ class MusicController private constructor() {
     fun playPause(source: String = "界面") = MusicSessionTracker.get().playPause(source)
 
     /**
+     * 没有活动会话时，是否还有一条可用的控制通道。
+     *
+     * QQ 音乐车机版暂停后会销毁 `MediaSession`，但广播样本还在 —— 这时按播放/暂停
+     * 仍然应该走 [toggleFromMediaKey] / [setPlayingFromMediaKey] 里的定向广播，
+     * 不能当成「没有会话」直接吞掉（否则暂停后再也按不响）。
+     */
+    fun canDispatchWithoutSession(): Boolean = track?.pkg == QqBroadcast.PACKAGE
+
+    /**
      * 媒体键（85 / 旋钮）的**切换**入口。
      *
      * ## 必须遵守的红线
