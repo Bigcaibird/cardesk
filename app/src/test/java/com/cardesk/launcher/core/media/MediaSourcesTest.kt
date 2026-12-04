@@ -34,6 +34,17 @@ class MediaSourcesTest {
     }
 
     @Test
+    fun resolveDefaultPackage_transportSourcesNeverLockToAnApp() {
+        // 第203轮：蓝牙 / USB 是音频通路，不是 App。不管装了什么，都不能解析出包名，
+        // 否则启动时会把默认源锁到车机自带 App 上，桥永久让出（BUG-20261202-04）。
+        val anythingInstalled = { _: String -> true }
+        assertEquals(null, MediaSources.resolveDefaultPackage("bluetooth", anythingInstalled))
+        assertEquals(null, MediaSources.resolveDefaultPackage("usb", anythingInstalled))
+        assertEquals(null, MediaSources.resolveDefaultPackage("generic", anythingInstalled))
+        assertEquals(null, MediaSources.resolveDefaultPackage("no-such-source", anythingInstalled))
+    }
+
+    @Test
     fun packageMapping_followsLabelPrefix() {
         // 解析包名时按「第一个已安装的候选」取（未安装返回 null）
         val all = installed(

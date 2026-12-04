@@ -159,6 +159,16 @@ object OfficialMediaBridge {
     @Volatile
     private var controlTarget: String = ""
 
+    /**
+     * 最后见过的**可桥接**来源包名（第203轮）。
+     *
+     * 样本会随屏幕熄灭 / 会话重建被清空，方控回调这时不能因此把目标也丢掉；
+     * 只记录真正可桥接的来源（三方在线播放器 / 系统蓝牙音乐），
+     * 不会把车机自带音源记进来。
+     */
+    @Volatile
+    private var lastBridgeableSource: String = ""
+
     @Volatile
     private var registered = false
 
@@ -626,6 +636,10 @@ object OfficialMediaBridge {
         cancelEmptySource()
         waitingForSource = false
         sample = next
+        // 第203轮：记住最后可桥接的来源。样本被清空后，方控仍能把切歌转给它。
+        if (next.available && MediaBridgePolicy.isBridgeable(next.source)) {
+            lastBridgeableSource = next.source
+        }
         if (running) worker.execute { publish(next) }
     }
 
@@ -664,6 +678,8 @@ object OfficialMediaBridge {
         // 第126轮：原车现在看到的到底是**哪个来源**的曲目。
         // 「方控控不到 QQ 音乐」时，这一行能一眼看出是广播来源还是会话来源。
         "controlTarget" to controlTarget,
+        // 第203轮：样本清空后，方控回退用的最后已知来源。
+        "lastBridgeableSource" to lastBridgeableSource,
         "sourceKind" to when (
             MediaBridgePolicy.pickSource(sessionSample.available, broadcastSample.available)
         ) {
@@ -1164,7 +1180,12 @@ object OfficialMediaBridge {
         }
         // 第128轮：目标不再要求「有样本」。
         // 有歌名时用歌名的来源；没有歌名时用「用户选的媒体源」当兜底目标。
-        val source = MediaBridgePolicy.controlTargetFor(sample.source, controlTarget)
+        // 第203轮：两者都没有时，退回最后见过的可桥接来源 —— 屏幕熄灭后
+        // 样本会被清空，但用户刚才在放的歌不该因此切不动。
+        val source = MediaBridgePolicy.controlTargetFor(
+            sample.source,
+            controlTarget.ifEmpty { lastBridgeableSource },
+        )
         if (!MediaBridgePolicy.acceptsControl(source)) {
             // 目标不能桥接（空 / 收音机 / USB / 系统多媒体）→ 不发，
             // 宁可不动也不碰原车音源（本文件顶部的红线）。
@@ -1187,14 +1208,30 @@ object OfficialMediaBridge {
             // 目标没变才发 —— 老实现校验的是 `source == sample.source`，
             // 现在目标是「歌名来源 **或** 兜底目标」，所以要按**新口径**重算一次，
             // 防止「已经切走的会话 / 已经改掉的媒体源」被旧回调误伤。
-            if (running && session == generation &&
-                source == MediaBridgePolicy.controlTargetFor(sample.source, controlTarget)
-            ) {
+            //
+            // 重算必须和上面**完全同一个表达式**（含 lastBridgeableSource 兜底）。
+            // 之前这里漏了兜底：样本和 controlTarget 都为空、只有 lastBridgeableSource
+            // 有值时，上面算出 luna 并通过了 acceptsControl / callbackCount++，
+            // 到了这里却重算成 ""，命令被静默丢掉（BUG-20261204-01）。
+            val currentTarget = MediaBridgePolicy.controlTargetFor(
+                sample.source,
+                controlTarget.ifEmpty { lastBridgeableSource },
+            )
+            if (running && session == generation && source == currentTarget) {
                 // 目标此刻还活着吗？—— 决定「没有会话时能不能拉起播放器」。
                 // `sample` 是原车拿到的**当前**样本；目标已经切走 / 已经死掉时它是别的来源（或空）。
                 val alive = sample.available && sample.source == source
                 commands?.send(action, source, origin, alive)
                 changed?.invoke()
+            } else {
+                // 丢弃也要留痕：否则「回调计数涨了、命令没下发」在日志里是个黑洞。
+                Logx.i(
+                    LogTags.MEDIA, "OEM 方控回调：目标已变化，丢弃",
+                    "action" to action, "source" to source, "currentTarget" to currentTarget,
+                    "sampleSource" to sample.source, "controlTarget" to controlTarget,
+                    "lastBridgeable" to lastBridgeableSource,
+                    "running" to running, "sameSession" to (session == generation),
+                )
             }
         }
         return true
