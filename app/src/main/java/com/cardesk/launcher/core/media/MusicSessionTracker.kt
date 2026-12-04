@@ -2197,6 +2197,57 @@ class MusicSessionTracker private constructor() {
     /** 当前可直接控制的会话包名；`null` = 没有会话（媒体键路径此时不应拉起 App）。 */
     fun controllablePackage(): String? = controller?.packageName
 
+    /**
+     * 把一条**原始媒体键**定向转给当前会话（第 332 轮，媒体键接管运行时用）。
+     *
+     * ## 为什么需要
+     *
+     * 桌面在前台时 `MediaKeyRuntime` 持有顶层 `MediaSession`，系统会把**所有**
+     * 媒体键（85/126/127 以及 87 下一首 / 88 上一首 / 86 停止）先送到我们这里。
+     * 前三者归 `MusicController` 管；其余必须原样还给真实会话，否则「方控切歌」
+     * 会在桌面可见时整体失灵。
+     *
+     * 这里**不能**用 `AudioManager.dispatchMediaKeyEvent` 做回退 —— 那是全局派发，
+     * 会再次路由到我们自己的顶层会话，形成死循环。
+     *
+     * @return 会话是否接收了这条键（没有会话 / 会话不带 `FLAG_HANDLES_MEDIA_BUTTONS` 时为 false）
+     */
+    fun forwardMediaButton(event: KeyEvent): Boolean {
+        val c = controller ?: return false
+        val delivered = runCatching { c.dispatchMediaButtonEvent(event) }
+            .onFailure {
+                Logx.w(
+                    LogTags.MEDIA, "定向媒体键转发失败", it,
+                    "pkg" to c.packageName, "key" to event.keyCode, "action" to event.action,
+                )
+            }
+            .getOrDefault(false)
+        if (delivered) return true
+        // 会话没声明「处理媒体键」时，`dispatchMediaButtonEvent` 会直接返回 false。
+        // 此时退化为 transport（切歌/停止）——否则我们持有顶层会话期间方控切歌会失灵。
+        // 只在**按下**做一次：抬起也做就会切两首。
+        if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount > 0) return false
+        val sent = runCatching {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_MEDIA_NEXT -> c.transportControls.skipToNext()
+                KeyEvent.KEYCODE_MEDIA_PREVIOUS -> c.transportControls.skipToPrevious()
+                KeyEvent.KEYCODE_MEDIA_STOP -> c.transportControls.stop()
+                else -> return false
+            }
+            true
+        }.getOrElse {
+            Logx.w(LogTags.MEDIA, "transport 兜底失败", it, "pkg" to c.packageName, "key" to event.keyCode)
+            false
+        }
+        if (sent) {
+            Logx.i(
+                LogTags.MEDIA, "媒体键未收，改用 transport",
+                "pkg" to c.packageName, "key" to event.keyCode,
+            )
+        }
+        return sent
+    }
+
     fun playPause(source: String = "界面") {
         val c = controller
         // 同一个按键会从「Activity / 有序广播 / 原车桥」几条路到达，
@@ -2921,13 +2972,17 @@ class MusicSessionTracker private constructor() {
             LogTags.MEDIA, "按键接管（AudioManager）",
             "key" to keyName(keyCode), "reason" to reason,
         )
-        runCatching {
-            val ctx = appContext ?: return
-            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-            val up = SystemClock.uptimeMillis()
-            am.dispatchMediaKeyEvent(KeyEvent(up, up, KeyEvent.ACTION_DOWN, keyCode, 0))
-            am.dispatchMediaKeyEvent(KeyEvent(up, up + 1, KeyEvent.ACTION_UP, keyCode, 0))
-        }.onFailure { Logx.w(LogTags.MEDIA, "按键接管失败", it, "key" to keyName(keyCode)) }
+        // 桌面在前台时我们是系统的媒体键目标：不让出的话，这条全局键会被自己接住，
+        // 开机唤醒叫不醒音乐、车机多媒体兜底还会形成切换死循环。
+        MediaKeyRuntime.withSessionYielded {
+            runCatching {
+                val ctx = appContext ?: return@withSessionYielded
+                val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@withSessionYielded
+                val up = SystemClock.uptimeMillis()
+                am.dispatchMediaKeyEvent(KeyEvent(up, up, KeyEvent.ACTION_DOWN, keyCode, 0))
+                am.dispatchMediaKeyEvent(KeyEvent(up, up + 1, KeyEvent.ACTION_UP, keyCode, 0))
+            }.onFailure { Logx.w(LogTags.MEDIA, "按键接管失败", it, "key" to keyName(keyCode)) }
+        }
     }
 
     /** 按键名（便于在真机日志里直接看出按了哪个键）。 */

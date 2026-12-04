@@ -20,14 +20,12 @@ import com.cardesk.launcher.core.StartupTrace
 import com.cardesk.launcher.core.dock.GlobalDockService
 import com.cardesk.launcher.core.log.LogTags
 import com.cardesk.launcher.core.log.Logx
-import com.cardesk.launcher.core.media.MediaKeyPolicy
+import com.cardesk.launcher.core.media.MediaKeyRoute
+import com.cardesk.launcher.core.media.MediaKeyRuntime
 import com.cardesk.launcher.core.media.MusicController
 import com.cardesk.launcher.core.media.NotificationAccess
 import com.cardesk.launcher.ui.LaunchSplashView
 import com.cardesk.launcher.ui.LauncherView
-
-/** 按下被消费后，UP 在这么久之内也一并吃掉（防止系统把一对键再解释一次）。 */
-private const val MEDIA_KEY_CONSUME_MS = 1_500L
 
 /**
  * 唯一的 Activity：承载整个桌面。
@@ -821,6 +819,9 @@ class MainActivity : Activity() {
         super.onStart()
         Logx.i(LogTags.APP, "onStart")
         HomeForeground.isOnScreen = true
+        // 媒体键接管：前台持有 active MediaSession，系统才会把 85/126/127 交给我们，
+        // 而不是回退给「最后一个媒体键接收者」（音乐 App）。
+        MediaKeyRuntime.onVisible(this)
         GlobalDockService.onHomeOnScreen(true)
         // 回到前台：恢复视频壁纸与桌面 1Hz UI/轮播/状态栏采样刷新（后台时暂停以节省 CPU/电量）。
         whenLauncherReady { view -> view.onActivityStarted() }
@@ -834,6 +835,8 @@ class MainActivity : Activity() {
     override fun onStop() {
         Logx.i(LogTags.APP, "onStop")
         HomeForeground.isOnScreen = false
+        // 退到后台立刻失活：用户在导航/音乐里按键仍归它们，桌面绝不抢键。
+        MediaKeyRuntime.onHidden(this)
         GlobalDockService.onHomeOnScreen(false)
         // 窗口离开屏幕：暂停视频壁纸、1Hz 桌面 UI 刷新、壁纸轮播与状态栏采样（车控后台采样仍保留以触发自动任务）。
         whenLauncherReady { view -> view.onActivityStopped() }
@@ -1018,6 +1021,7 @@ class MainActivity : Activity() {
         mainHandler.removeCallbacksAndMessages(null)
         runCatching { com.cardesk.launcher.ui.LanTransferServer.stop() }
         runCatching { com.cardesk.launcher.core.dock.GlobalDockService.setSuppressed(false) }
+        MediaKeyRuntime.onDestroy(this)
         runCatching { com.cardesk.launcher.core.media.MusicController.get().release("MainActivity") }
             .onFailure { Logx.w(LogTags.MEDIA, "媒体会话释放失败", it) }
         pendingReadyActions.clear()
@@ -1133,9 +1137,9 @@ class MainActivity : Activity() {
      */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         // 媒体键（85 旋钮 / 126 播放 / 127 暂停）先走**媒体键语义**：
-        // 没有可控制会话时返回 false 放行给系统，绝不拉起播放器。
+        // 前台持有 MediaSession → 有会话就转给真实会话，没有会话就吞掉且不拉起播放器。
         // 放在按键增强之前：85 不是语音键，两边不会抢。
-        if (handleMediaKey(event)) return true
+        if (MediaKeyRuntime.handleKeyEvent(event, MediaKeyRoute.Path.ACTIVITY)) return true
         // 第218轮：**按键增强**（语音键单击/双击/长按、媒体键长按）。
         //
         // 为什么放在 `dispatchKeyEvent` 而不是 View 的 `onKeyDown`：
@@ -1152,47 +1156,6 @@ class MainActivity : Activity() {
             }
         }
         return super.dispatchKeyEvent(event)
-    }
-
-    /** 本次按下已被媒体键逻辑消费的键码 / 时间：UP 也要吃掉，否则系统会再动作一次。 */
-    private var consumedMediaKeyCode = 0
-    private var consumedMediaKeyAt = 0L
-
-    /**
-     * 媒体键：85 = 切换，126 = 绝对播放，127 = 绝对暂停。
-     *
-     * 三条规则：
-     * 1. **没有可控制会话 → 返回 false 放行**，绝不在按键路径上拉起播放器；
-     *    第三方音乐应用没有会话但有广播样本，走它自己的协议切换；
-     * 2. 按下时消费了，抬起（ACTION_UP）也要消费 —— 否则系统收到半个键，
-     *    可能把这次按键解释成别的动作；
-     * 3. 只认第一次按下（`repeatCount == 0`），长按不连续切换。
-     */
-    private fun handleMediaKey(event: KeyEvent): Boolean {
-        val action = MediaKeyPolicy.actionFor(event.keyCode) ?: return false
-        val now = android.os.SystemClock.uptimeMillis()
-        if (event.action == KeyEvent.ACTION_UP) {
-            if (consumedMediaKeyCode == event.keyCode &&
-                now - consumedMediaKeyAt <= MEDIA_KEY_CONSUME_MS
-            ) {
-                consumedMediaKeyCode = 0
-                consumedMediaKeyAt = 0L
-                return true
-            }
-            return false
-        }
-        if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount > 0) return false
-        val label = "Activity 媒体键(${event.keyCode})"
-        val handled = when (action) {
-            MediaKeyPolicy.Action.TOGGLE -> MusicController.get().toggleFromMediaKey(label)
-            MediaKeyPolicy.Action.PLAY -> MusicController.get().setPlayingFromMediaKey(true)
-            MediaKeyPolicy.Action.PAUSE -> MusicController.get().setPlayingFromMediaKey(false)
-        }
-        if (handled) {
-            consumedMediaKeyCode = event.keyCode
-            consumedMediaKeyAt = now
-        }
-        return handled
     }
 
     /** 按键增强的执行端（第218轮）。桌面的 `launcher` 就绪后才建。 */
