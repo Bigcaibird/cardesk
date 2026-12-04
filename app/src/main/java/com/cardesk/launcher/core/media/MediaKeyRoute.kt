@@ -28,7 +28,7 @@ package com.cardesk.launcher.core.media
  * | 桌面不在前台 | [Decision.PASS] | **绝不**在后台抢键（用户在用别的 App 听歌） |
  * | 有可下发的目标 | [Decision.HANDLE] | 转给 `MusicController` → `MusicSessionTracker`（或第三方广播） |
  * | 没有目标 | [Decision.CONSUME] | 吞掉但**不拉起播放器**，也不再交给系统回退 |
- * | 同一次按下的第二条路 | [Decision.CONSUME] | 去重，避免「按一下切两次」 |
+ * | 同一次**物理**按下的第二条路 | [Decision.CONSUME] | 按 `downTime` 去重，避免「按一下切两次」 |
  * | 已处理按下的抬起 | [Decision.CONSUME] | 半对键不能再被系统解释一次 |
  *
  * 注意「没有目标」和「有会话但控制失败」是两回事：后者仍然 [Decision.HANDLE]，
@@ -38,16 +38,13 @@ package com.cardesk.launcher.core.media
 object MediaKeyRoute {
 
     /**
-     * 一次按下被接住后，配对的抬起 / 另一条路送来的同一次按下，
-     * 在这个窗口内都算「同一次」。
+     * 没有 `downTime` 的合成事件，配对抬起用的兜底窗口。
      *
-     * 为什么比 [MediaKeyPolicy.DEDUP_WINDOW_MS] 长：长按可能超过 600ms，
-     * 抬起仍必须吞掉，否则系统会把半对键再解释一次。
+     * 正常路径按 `KeyEvent.downTime` 精确配对（见
+     * [MediaKeyPolicy.isSamePhysicalEvent]）；只有调用方拿不到 downTime
+     * （0）时才退回这个窗口。长按可能超过 600ms，所以取 1.5s。
      */
     const val CONSUME_WINDOW_MS = 1_500L
-
-    /** 去重窗口：同一次按下从 Activity / MediaSession / 广播几条路到达。 */
-    const val DEDUP_WINDOW_MS = MediaKeyPolicy.DEDUP_WINDOW_MS
 
     /** 按键从哪条路来（只用于日志与「只发抬起」的兼容处理）。 */
     enum class Path {
@@ -87,14 +84,22 @@ object MediaKeyRoute {
         /**
          * 当前有没有**可下发的目标**。
          *
-         * 通常是活动会话（`MusicSessionTracker.controllablePackage() != null`）；
-         * 第三方音乐应用销毁了会话、但广播样本还在时也算（见
-         * `MusicController.canDispatchWithoutSession`）。
+         * 第 333 轮返工后只有一条判据：`MusicSessionTracker.controllablePackage() != null`
+         * （会话存在、已列出、且状态不是 NONE/STOPPED）。没有它 → CONSUME，
+         * 不转发、不拉起播放器。
          */
         val canDispatch: Boolean,
         /** 上一条被接住的键码；0 = 没有。 */
         val lastHandledKeyCode: Int = 0,
-        /** 上一条被接住的时间（`SystemClock.uptimeMillis()`）；0 = 没有。 */
+        /** 本条的 `KeyEvent.downTime`（同一次物理按下的唯一身份）；0 = 调用方拿不到。 */
+        val downTimeMs: Long = 0L,
+        /** 上一条被接住的按下的 `downTime`；0 = 没有 / 旧路径。 */
+        val lastHandledDownTimeMs: Long = 0L,
+        /**
+         * 上一条被接住的时间（`SystemClock.uptimeMillis()`）；0 = 没有。
+         *
+         * 只在 [downTimeMs] 不可用时，给配对抬起做兜底判断。
+         */
         val lastHandledAtMs: Long = 0L,
         val nowMs: Long,
     )
@@ -114,7 +119,10 @@ object MediaKeyRoute {
         }
 
         if (input.action == KeyAction.UP) {
-            if (isPaired(input, CONSUME_WINDOW_MS)) {
+            // 抬起与按下的 downTime 相同 = 同一次物理按键，必须吞掉。
+            // downTime 不可用（合成事件）时才退回时间窗口。
+            val paired = isSamePhysicalEvent(input) || isPaired(input, CONSUME_WINDOW_MS)
+            if (paired) {
                 return Verdict(Decision.CONSUME, "配对的抬起（按下时已接住）")
             }
             // 部分车机的 MEDIA_BUTTON 只发 UP（上一轮的实车结论）。
@@ -135,11 +143,11 @@ object MediaKeyRoute {
             }
         }
 
-        // 4. 同一次按下可能从 Activity + MediaSession + 广播同时到达。
-        //    这里用**去重窗口**（600ms）而不是配对窗口（1.5s）：用户快速连按两下
-        //    是两次独立意图，不能被当成同一次按下吞掉。
-        if (isPaired(input, DEDUP_WINDOW_MS)) {
-            return Verdict(Decision.CONSUME, "去重窗口内的同一次按下")
+        // 4. 同一次**物理**按下可能从 Activity + MediaSession + 广播同时到达。
+        //    只按 `(keyCode, downTime)` 去重：两次独立按下即使只隔 201ms，
+        //    downTime 也不同，必须各自切换一次（旧 600ms 窗口会吞掉第二下）。
+        if (isSamePhysicalEvent(input)) {
+            return Verdict(Decision.CONSUME, "同一次物理按下的另一条路")
         }
 
         return click(input, "按下")
@@ -152,8 +160,17 @@ object MediaKeyRoute {
             Verdict(Decision.CONSUME, "$whenLabel：没有可下发的目标，吞掉且不拉起播放器")
         }
 
+    /** 本条与上一条被接住的键是不是同一次物理按下（按 `downTime`）。 */
+    private fun isSamePhysicalEvent(input: Input): Boolean =
+        MediaKeyPolicy.isSamePhysicalEvent(
+            keyCode = input.keyCode,
+            downTimeMs = input.downTimeMs,
+            lastKeyCode = input.lastHandledKeyCode,
+            lastDownTimeMs = input.lastHandledDownTimeMs,
+        )
+
     /**
-     * 这条键是不是上一条被接住的键的「同一次」（窗口由调用方给）。
+     * 时间窗口兜底（只有拿不到 `downTime` 时才用）。
      *
      * 时钟回拨（`delta < 0`）不算，宁可多接一次也不要吞掉用户的按键。
      */

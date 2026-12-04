@@ -8,8 +8,8 @@ package com.cardesk.launcher.core.media
  * 这一轮修的是「媒体键在没有播放会话时把播放器**拉起来**」：
  * 方向盘 PLAY、旋钮 85、车机方控广播三条路都会走到同一个决策点。
  * 决策散在各处就会再次出现「Activity 这条修了、广播那条没修」，
- * 所以把「键码 → 动作」「无会话能不能下发」「两条路去重」「开机能不能叫醒」
- * 全部收在这里，调用方只做副作用。
+ * 所以把「键码 → 动作」「两条路去重」「开机能不能叫醒」全部收在这里，
+ * 调用方只做副作用；「没有会话就吞掉、不拉起播放器」由 `MediaKeyRoute` 钉死。
  *
  * ## 三个键的语义（不要混）
  *
@@ -20,7 +20,8 @@ package com.cardesk.launcher.core.media
  * | 127 `MEDIA_PAUSE` | **绝对暂停** | 不拉 App，放行给系统 |
  *
  * 「用户主动选源」（[Origin.SOURCE_SELECTED]）是唯一的例外：那是用户在界面上
- * 明确点了「用这个播放器」，允许把它拉起来。
+ * 明确点了「用这个播放器」，允许把它拉起来；**普通媒体键没有这个例外**，
+ * 没有会话就一律不转发（第 333 轮返工）。
  */
 object MediaKeyPolicy {
 
@@ -32,12 +33,6 @@ object MediaKeyPolicy {
 
     /** 绝对「暂停」。 */
     const val KEYCODE_MEDIA_PAUSE = 127
-
-    /**
-     * 同一次按下常从两条路到达（Activity 的 `dispatchKeyEvent` + 有序广播），
-     * 这个窗口内只认第一次，避免「按一下切两次」。
-     */
-    const val DEDUP_WINDOW_MS = 600L
 
     /** 媒体键的动作语义。 */
     enum class Action {
@@ -69,33 +64,30 @@ object MediaKeyPolicy {
     }
 
     /**
-     * 没有可控制会话时，这条命令还能不能往下发。
+     * 这两条按键事件是不是**同一次物理按下**。
      *
-     * - [sourceAlive] = 这个来源**确实还活着**（有会话，或第三方音乐应用有广播样本）：
-     *   允许发**定向**播放事件把它叫醒，不打开界面；
-     * - [Origin.SOURCE_SELECTED]：用户主动选源，允许拉起播放器；
-     * - 其余（普通媒体键 + 来源已死）→ **一律不拉**，交还给系统。
-     */
-    fun shouldDispatchWithoutSession(origin: Origin, sourceAlive: Boolean): Boolean =
-        sourceAlive || origin == Origin.SOURCE_SELECTED
-
-    /**
-     * 这次按键是不是「同一次按下的第二条路」。
+     * ## 为什么用 `downTime` 而不是时间窗口（第 333 轮返工）
      *
-     * @param nowMs 本次到达时间（`SystemClock.uptimeMillis()`）
-     * @param lastHandledMs 上一次**真正处理成功**的时间；`<= 0` = 从没处理过
-     * @param windowMs 去重窗口，默认 [DEDUP_WINDOW_MS]
+     * 同一个 `KeyEvent` 从 Activity / MediaSession / 有序广播几条路到达时，
+     * `KeyEvent.downTime` 是系统在**驱动层**打上的，几条路原样保留；
+     * 而用户两次独立按下，哪怕只隔 201ms，`downTime` 也必然不同。
+     *
+     * 旧实现用 600ms 时间窗口去重，把 201ms 的第二次按键也当成「同一次按下」
+     * 吞掉 —— 用户快速按两下只切换一次（验收明确判 FAIL）。
+     * 去重只认 `(keyCode, downTime)`，连按两次就是两次独立意图。
+     *
+     * @param downTimeMs 本条的 `KeyEvent.downTime`；`<= 0` = 调用方拿不到（不去重）
+     * @param lastDownTimeMs 上一条被接住的 `downTime`；`<= 0` = 没有
      */
-    fun isDuplicate(
-        nowMs: Long,
-        lastHandledMs: Long,
-        windowMs: Long = DEDUP_WINDOW_MS,
-    ): Boolean {
-        if (lastHandledMs <= 0L) return false
-        val delta = nowMs - lastHandledMs
-        // 时钟回拨（delta < 0）不算重复，宁可多处理一次也不要吞键。
-        return delta in 0..windowMs
-    }
+    fun isSamePhysicalEvent(
+        keyCode: Int,
+        downTimeMs: Long,
+        lastKeyCode: Int,
+        lastDownTimeMs: Long,
+    ): Boolean = downTimeMs > 0L &&
+        lastDownTimeMs > 0L &&
+        downTimeMs == lastDownTimeMs &&
+        keyCode == lastKeyCode
 
     /**
      * 开机 / 通知监听重连时，能不能用媒体键叫醒「上次的播放器」。

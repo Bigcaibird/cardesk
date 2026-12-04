@@ -93,6 +93,11 @@ object MediaKeyRuntime {
 
     /** 上一条被接住的键（用于去重与配对抬起）；0 = 没有。 */
     private var lastHandledKeyCode = 0
+
+    /** 上一条被接住按键的 `downTime`：同一次物理按下从多条路到达时它相同。 */
+    private var lastHandledDownTimeMs = 0L
+
+    /** 上一条被接住的时间（`uptimeMillis`）：只在拿不到 downTime 时兜底。 */
     private var lastHandledAtMs = 0L
 
     /** 正在下发命令：兜底路径可能再发全局媒体键，此时不能再切换一次。 */
@@ -296,10 +301,9 @@ object MediaKeyRuntime {
             Logx.w(LogTags.MEDIA, "$TAG：读取会话失败", it)
             false
         }
-        // 没有会话 != 没有可下发的目标：QQ 车机版暂停后会话会消失，广播样本还在。
-        val canDispatch = hasSession || runCatching {
-            MusicController.get().canDispatchWithoutSession()
-        }.getOrElse { false }
+        // 第 333 轮返工：没有会话就**一律吞掉**，不再给 QQ 车机版开「广播样本还在」
+        // 的例外 —— 那条通道最后会 startActivity 把播放器拉起来（验收 FAIL）。
+        val canDispatch = hasSession
 
         val verdict = MediaKeyRoute.decide(
             MediaKeyRoute.Input(
@@ -310,6 +314,8 @@ object MediaKeyRuntime {
                 foreground = visible,
                 canDispatch = canDispatch,
                 lastHandledKeyCode = lastHandledKeyCode,
+                downTimeMs = event.downTime,
+                lastHandledDownTimeMs = lastHandledDownTimeMs,
                 lastHandledAtMs = lastHandledAtMs,
                 nowMs = now,
             ),
@@ -325,13 +331,14 @@ object MediaKeyRuntime {
         val owned = verdict.decision != MediaKeyRoute.Decision.PASS
         if (owned) {
             lastHandledKeyCode = event.keyCode
+            lastHandledDownTimeMs = event.downTime
             lastHandledAtMs = now
         }
 
         when (verdict.decision) {
             MediaKeyRoute.Decision.HANDLE -> {
                 handledCount++
-                dispatch(keyCode = event.keyCode, path = path)
+                dispatch(event, path)
             }
             MediaKeyRoute.Decision.CONSUME -> consumedCount++
             MediaKeyRoute.Decision.PASS -> passedCount++
@@ -384,7 +391,8 @@ object MediaKeyRuntime {
     }
 
     /** 真正下发 85/126/127。 */
-    private fun dispatch(keyCode: Int, path: MediaKeyRoute.Path) {
+    private fun dispatch(event: KeyEvent, path: MediaKeyRoute.Path) {
+        val keyCode = event.keyCode
         val source = sourceLabel(keyCode, path)
         // 下发过程中兜底路径可能再发一条全局媒体键（DMT 的 play 升级）：
         // 此时不能再 toggle 一次，直接当作「不是新的用户按键」放行。
@@ -395,9 +403,12 @@ object MediaKeyRuntime {
         dispatching = true
         val ok = runCatching {
             when (MediaKeyPolicy.actionFor(keyCode)) {
-                MediaKeyPolicy.Action.TOGGLE -> MusicController.get().toggleFromMediaKey(source)
-                MediaKeyPolicy.Action.PLAY -> MusicController.get().setPlayingFromMediaKey(true)
-                MediaKeyPolicy.Action.PAUSE -> MusicController.get().setPlayingFromMediaKey(false)
+                MediaKeyPolicy.Action.TOGGLE ->
+                    MusicController.get().toggleFromMediaKey(source, event.downTime)
+                MediaKeyPolicy.Action.PLAY ->
+                    MusicController.get().setPlayingFromMediaKey(true, event.downTime)
+                MediaKeyPolicy.Action.PAUSE ->
+                    MusicController.get().setPlayingFromMediaKey(false, event.downTime)
                 null -> false
             }
         }.getOrElse {
@@ -419,6 +430,7 @@ object MediaKeyRuntime {
 
     private fun resetPairing() {
         lastHandledKeyCode = 0
+        lastHandledDownTimeMs = 0L
         lastHandledAtMs = 0L
         dispatching = false
     }
