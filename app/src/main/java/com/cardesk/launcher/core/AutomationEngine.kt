@@ -153,20 +153,30 @@ object AutomationEngine {
         when (task.action) {
             ScheduledTasks.ACTION_SEAT_HEAT_DRIVER -> {
                 val lvl = task.target.toIntOrNull()?.coerceIn(0, 3) ?: 2
-                VehicleController.setSeatLevel(HvacIds.ZONE_DRIVER, heat = true, level = lvl)
+                VehicleController.setSeatLevel(
+                    HvacIds.ZONE_DRIVER, heat = true, level = lvl, deferUntilReady = true,
+                )
             }
             ScheduledTasks.ACTION_SEAT_HEAT_PASSENGER -> {
                 val lvl = task.target.toIntOrNull()?.coerceIn(0, 3) ?: 2
-                VehicleController.setSeatLevel(HvacIds.ZONE_PASSENGER, heat = true, level = lvl)
+                VehicleController.setSeatLevel(
+                    HvacIds.ZONE_PASSENGER, heat = true, level = lvl, deferUntilReady = true,
+                )
             }
             ScheduledTasks.ACTION_SEAT_VENT_DRIVER -> {
                 val lvl = task.target.toIntOrNull()?.coerceIn(0, 3) ?: 2
-                VehicleController.setSeatLevel(HvacIds.ZONE_DRIVER, heat = false, level = lvl)
+                VehicleController.setSeatLevel(
+                    HvacIds.ZONE_DRIVER, heat = false, level = lvl, deferUntilReady = true,
+                )
             }
-            ScheduledTasks.ACTION_CIRC_INNER -> VehicleController.setCirculation(inner = true)
-            ScheduledTasks.ACTION_CIRC_OUTSIDE -> VehicleController.setCirculation(inner = false)
-            ScheduledTasks.ACTION_HVAC_AC_ON -> VehicleController.setAc(true)
-            ScheduledTasks.ACTION_HVAC_AUTO_ON -> VehicleController.setAuto(true)
+            ScheduledTasks.ACTION_CIRC_INNER ->
+                VehicleController.setCirculation(inner = true, deferUntilReady = true)
+            ScheduledTasks.ACTION_CIRC_OUTSIDE ->
+                VehicleController.setCirculation(inner = false, deferUntilReady = true)
+            ScheduledTasks.ACTION_HVAC_AC_ON ->
+                VehicleController.setAc(true, deferUntilReady = true)
+            ScheduledTasks.ACTION_HVAC_AUTO_ON ->
+                VehicleController.setAuto(true, deferUntilReady = true)
             ScheduledTasks.ACTION_AMBIENT_ON -> AmbientLightController.setEnabled(context, true)
             ScheduledTasks.ACTION_AMBIENT_OFF -> AmbientLightController.setEnabled(context, false)
             ScheduledTasks.ACTION_CLOSE_WINDOWS -> {

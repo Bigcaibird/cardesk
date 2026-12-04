@@ -408,6 +408,7 @@ object Diagnostics {
             sb.append("已初始化: ").append(VehicleController.initialized).append('\n')
             sb.append("当前通道: ").append(VehicleController.sourceLabel).append('\n')
             sb.append("是否回退模拟车: ").append(VehicleController.isMockFallback).append('\n')
+            sb.append("启动期排队写入: ").append(VehicleController.pendingStartupWrites).append('\n')
             val supported = VehicleController.supportedDriveModes()
             sb.append("支持驾驶模式(").append(supported.size).append("): ")
                 .append(supported.joinToString(",") { "${com.cardesk.launcher.vehicle.DriveMode.chipLabel(it)}($it)" })
