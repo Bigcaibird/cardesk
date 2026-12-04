@@ -18,8 +18,10 @@ import org.junit.Test
  * 2. **有会话 ⇒ 交给它**（HANDLE）——不能吞掉不做事，否则旋钮不能暂停
  *    （BUG-20261203-03）；
  * 3. **后台 ⇒ 一律放行**——用户在导航/音乐里按键，桌面绝不能抢；
- * 4. 同一次按键从 Activity / MediaSession / 广播几条路到达时只处理一次，
- *    配对的抬起要吞掉，否则系统会把半对键再解释一遍。
+ * 4. 同一条**物理**按键从 Activity / MediaSession / 广播几条路到达时只处理一次
+ *    （按 `keyCode + downTime` 去重）；用户 201ms 内按两次是两次独立意图，
+ *    必须各切一次 —— 旧 600ms 窗口会把第二下吞掉（验收 FAIL）。
+ * 5. 配对的抬起要吞掉，否则系统会把半对键再解释一遍。
  */
 class MediaKeyRouteTest {
 
@@ -31,6 +33,8 @@ class MediaKeyRouteTest {
         foreground: Boolean = true,
         canDispatch: Boolean = true,
         lastHandledKeyCode: Int = 0,
+        downTimeMs: Long = 0L,
+        lastHandledDownTimeMs: Long = 0L,
         lastHandledAtMs: Long = 0L,
         nowMs: Long = 10_000L,
     ) = Input(
@@ -41,6 +45,8 @@ class MediaKeyRouteTest {
         foreground = foreground,
         canDispatch = canDispatch,
         lastHandledKeyCode = lastHandledKeyCode,
+        downTimeMs = downTimeMs,
+        lastHandledDownTimeMs = lastHandledDownTimeMs,
         lastHandledAtMs = lastHandledAtMs,
         nowMs = nowMs,
     )
@@ -131,56 +137,107 @@ class MediaKeyRouteTest {
         }
     }
 
-    // ------------------------------------------------------------ 去重
+    // ------------------------------------------------------------ 去重（只认同一次物理按下）
 
     @Test
-    fun decide_sameKeyWithinDedupWindow_consumes() {
+    fun decide_samePhysicalEventOnAnotherPath_consumes() {
+        // 同一条 KeyEvent 从 Activity 和广播两条路到达：downTime 相同 → 第二条吞掉
         val v = MediaKeyRoute.decide(
             input(
+                downTimeMs = 7_000L,
                 lastHandledKeyCode = 85,
-                lastHandledAtMs = 10_000L - MediaKeyRoute.DEDUP_WINDOW_MS + 1,
-                nowMs = 10_000L,
+                lastHandledDownTimeMs = 7_000L,
+            ),
+        )
+        assertEquals(Decision.CONSUME, v.decision)
+        assertTrue("理由要能看出是同一物理事件: ${v.reason}", v.reason.contains("同一次物理按下"))
+    }
+
+    @Test
+    fun decide_twoPhysicalPresses201msApart_bothHandle() {
+        // 验收场景：201ms 内按两下 = 两次独立物理按下，各切一次，绝不能吞第二下
+        val first = MediaKeyRoomHelper.decideDown(downTime = 1_000L, lastDownTime = 0L)
+        val second = MediaKeyRoomHelper.decideDown(downTime = 1_201L, lastDownTime = 1_000L)
+        assertEquals(Decision.HANDLE, first.decision)
+        assertEquals("201ms 的第二下不能被当成长按/重复", Decision.HANDLE, second.decision)
+    }
+
+    @Test
+    fun decide_sameKeyButDifferentDownTime_handlesAgain() {
+        val v = MediaKeyRoute.decide(
+            input(
+                downTimeMs = 1_201L,
+                lastHandledKeyCode = 85,
+                lastHandledDownTimeMs = 1_000L,
+                lastHandledAtMs = 10_000L,
+            ),
+        )
+        assertEquals(Decision.HANDLE, v.decision)
+    }
+
+    @Test
+    fun decide_differentKeySameDownTime_handles() {
+        // 不同键码即使 downTime 撞上也不是同一次按键
+        val v = MediaKeyRoute.decide(
+            input(
+                keyCode = 127,
+                downTimeMs = 7_000L,
+                lastHandledKeyCode = 85,
+                lastHandledDownTimeMs = 7_000L,
+            ),
+        )
+        assertEquals(Decision.HANDLE, v.decision)
+    }
+
+    @Test
+    fun decide_unknownDownTime_neverDedups() {
+        // 拿不到 downTime 的合成事件：宁可多接一次，也不能吞键
+        val v = MediaKeyRoute.decide(
+            input(
+                downTimeMs = 0L,
+                lastHandledKeyCode = 85,
+                lastHandledDownTimeMs = 0L,
+                lastHandledAtMs = 9_999L,
+            ),
+        )
+        assertEquals(Decision.HANDLE, v.decision)
+    }
+
+    /** 两次「按下」的辅助：第一次处理完把 downTime 记进 lastHandled。 */
+    private object MediaKeyRoomHelper {
+        fun decideDown(downTime: Long, lastDownTime: Long): MediaKeyRoute.Verdict =
+            MediaKeyRoute.decide(
+                Input(
+                    keyCode = 85,
+                    action = KeyAction.DOWN,
+                    repeatCount = 0,
+                    path = Path.SESSION,
+                    foreground = true,
+                    canDispatch = true,
+                    lastHandledKeyCode = if (lastDownTime > 0L) 85 else 0,
+                    downTimeMs = downTime,
+                    lastHandledDownTimeMs = lastDownTime,
+                    lastHandledAtMs = if (lastDownTime > 0L) 10_000L else 0L,
+                    nowMs = 10_000L,
+                ),
+            )
+    }
+
+    // ------------------------------------------------------------ 抬起 / 长按
+
+    @Test
+    fun decide_pairedUpByDownTime_consumes() {
+        // 抬起与按下 downTime 相同 = 同一次物理按键，必须吞掉（不依赖时间窗口）
+        val v = MediaKeyRoute.decide(
+            input(
+                action = KeyAction.UP,
+                downTimeMs = 7_000L,
+                lastHandledKeyCode = 85,
+                lastHandledDownTimeMs = 7_000L,
             ),
         )
         assertEquals(Decision.CONSUME, v.decision)
     }
-
-    @Test
-    fun decide_sameKeyAfterDedupWindow_handlesAgain() {
-        val v = MediaKeyRoute.decide(
-            input(
-                lastHandledKeyCode = 85,
-                lastHandledAtMs = 10_000L - MediaKeyRoute.DEDUP_WINDOW_MS - 1,
-                nowMs = 10_000L,
-            ),
-        )
-        assertEquals(Decision.HANDLE, v.decision)
-    }
-
-    @Test
-    fun decide_differentKeyWithinWindow_handles() {
-        // 快速按「播放」再按「暂停」是两次不同意图，不能去重掉。
-        val v = MediaKeyRoute.decide(
-            input(
-                keyCode = 127,
-                lastHandledKeyCode = 126,
-                lastHandledAtMs = 9_900L,
-                nowMs = 10_000L,
-            ),
-        )
-        assertEquals(Decision.HANDLE, v.decision)
-    }
-
-    @Test
-    fun decide_clockWentBackwards_doesNotDedup() {
-        // 时钟回拨（delta < 0）：宁可多接一次，也不吞掉用户的按键。
-        val v = MediaKeyRoute.decide(
-            input(lastHandledKeyCode = 85, lastHandledAtMs = 10_500L, nowMs = 10_000L),
-        )
-        assertEquals(Decision.HANDLE, v.decision)
-    }
-
-    // ------------------------------------------------------------ 抬起 / 长按
 
     @Test
     fun decide_pairedUp_consumes() {
