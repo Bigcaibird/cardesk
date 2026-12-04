@@ -33,6 +33,7 @@ class PipBlackHealTest {
         consecutiveBrightBlank: Int = 0,
         darkBlankCanMeanLost: Boolean = false,
         externalOverlayOn: Boolean = false,
+        focusSuspended: Boolean = false,
     ) = PipBlackHeal.decide(
         healStage = healStage,
         sawContent = sawContent,
@@ -43,6 +44,7 @@ class PipBlackHealTest {
         consecutiveBrightBlank = consecutiveBrightBlank,
         darkBlankCanMeanLost = darkBlankCanMeanLost,
         externalOverlayOn = externalOverlayOn,
+        focusSuspended = focusSuspended,
     )
 
     // ---------------------------------------------------------------- 判据
@@ -419,6 +421,57 @@ class PipBlackHealTest {
         assertTrue("理由要能看出是 360 覆盖层挡的", d.reason.contains("360"))
         assertTrue(PipBlackHeal.suspendedByOverlay(true))
         assertTrue("覆盖层没开时不能误挡", !PipBlackHeal.suspendedByOverlay(false))
+    }
+
+    // ------------------------------------------------- 双画焦点闸：预期停画不自愈
+
+    /**
+     * 双画下副画被暂停是**布局的常态**（Android 9 只有一个 resumed 槽）。
+     *
+     * 这时候它的黑帧 / 盲帧 / 空帧全都不能当故障证据 —— 一旦自愈，
+     * 动作本身就是 `startActivity` 抢焦点，会把主画正在导航的地图按下去，
+     * 制造出真正的事故（用户报的就是「双画一开地图就黑」）。
+     *
+     * 所以证据拉满也不许动 —— 包括最权威的「task 跑出我们的虚拟屏」：
+     * 那条判据只说明画不在我们屏上，不说明该在**副画**上把它抢回来。
+     */
+    @Test
+    fun `副画焦点被另一块拿着时 看门狗与自愈都停手`() {
+        val d = decide(
+            sawContent = true,
+            taskOffDisplay = true,
+            consecutiveBlack = PipBlackHeal.BLACK_STREAK_LIMIT,
+            consecutiveBlank = PipBlackHeal.BLANK_STREAK_LIMIT,
+            consecutiveBrightBlank = PipBlackHeal.BLANK_STREAK_LIMIT,
+            darkBlankCanMeanLost = true,
+            focusSuspended = true,
+        )
+        assertEquals(PipBlackHeal.Action.NONE, d.action)
+        assertTrue("理由要能看出是焦点被另一块画中画拿着", d.reason.contains("焦点"))
+    }
+
+    @Test
+    fun `焦点闸不吞掉真故障 主画该自愈还是要自愈`() {
+        // 同样的证据、去掉焦点闸 → 必须照常升级到「重发启动」。
+        val d = decide(
+            sawContent = true,
+            taskOffDisplay = true,
+            consecutiveBlack = PipBlackHeal.BLACK_STREAK_LIMIT,
+            focusSuspended = false,
+        )
+        assertEquals(PipBlackHeal.Action.RELAUNCH, d.action)
+    }
+
+    @Test
+    fun `焦点闸比自愈分级更优先 重建过也返回同一个理由`() {
+        // 暂停态下无论到哪一级都不动作；理由仍应指向焦点（而不是「已重建过」）。
+        val d = decide(
+            healStage = PipBlackHeal.STAGE_REBUILD,
+            taskOffDisplay = true,
+            focusSuspended = true,
+        )
+        assertEquals(PipBlackHeal.Action.NONE, d.action)
+        assertTrue(d.reason.contains("焦点"))
     }
 
     @Test
