@@ -962,19 +962,19 @@ class SettingsOverlay(
      * - 上方留白 8 → **20**（分区之间要能分开）；
      * - 下面加一条 **1px 细线** —— 标题和它管的那一堆设置项之间要有视觉边界。
      */
-    private fun section(title: String) {
+    private fun section(title: String, parent: LinearLayout = hostCol) {
         // 画板的组标题是 **14px 弱字 + 略松的字距**，下面**没有横线** ——
         // 分组靠「组间 16px 留白 + 行自己的分割线」区分，
         // 多画一根线会在组标题和首行之间挤出一条让人误以为是输入框的空白带。
-        hostCol.addView(
+        parent.addView(
             Ui.text(context, title, GROUP_LABEL, pal.textDim).apply { letterSpacing = 0.06f },
             LinearLayout.LayoutParams(-1, GROUP_LABEL_H).also { it.topMargin = GROUP_GAP },
         )
     }
 
     /** 行底 1px 分割线（全库统一走 `Skin.GLASS_STROKE`，夜间自动跟着走）。 */
-    private fun hairline() {
-        hostCol.addView(
+    private fun hairline(parent: LinearLayout = hostCol) {
+        parent.addView(
             View(context).apply { setBackgroundColor(Skin.GLASS_STROKE) },
             LinearLayout.LayoutParams(-1, 1),
         )
@@ -988,14 +988,14 @@ class SettingsOverlay(
      * 说明要从「上一句 / 当前句 / 下一句」改成「当前句在上、下一句在下」）。
      * 那种地方要能**就地改文案**，不能只在建页时写一次。
      */
-    private fun note(text: String): TextView {
+    private fun note(text: String, parent: LinearLayout = hostCol): TextView {
         // 第150轮：说明行打上标记，测试才能从视图树里把它挑出来
         // （见 [SettingsCopyTest]）—— 精简文案后要能盯住「别又加回来」。
         val tv = Ui.text(context, text, 16f, pal.textDim).apply {
             setLineSpacing(8f, 1f)
             tag = NOTE_MARK
         }
-        hostCol.addView(tv, LinearLayout.LayoutParams(-1, -2).also { it.topMargin = 10 })
+        parent.addView(tv, LinearLayout.LayoutParams(-1, -2).also { it.topMargin = 10 })
         return tv
     }
 
@@ -1018,11 +1018,11 @@ class SettingsOverlay(
      *
      * 所以：**日志预览走 [noteRaw]，不进文案白名单**。
      */
-    private fun noteRaw(text: String): TextView {
+    private fun noteRaw(text: String, parent: LinearLayout = hostCol): TextView {
         val tv = Ui.text(context, text, 16f, pal.textDim).apply {
             setLineSpacing(8f, 1f)
         }
-        hostCol.addView(tv, LinearLayout.LayoutParams(-1, -2).also { it.topMargin = 10 })
+        parent.addView(tv, LinearLayout.LayoutParams(-1, -2).also { it.topMargin = 10 })
         return tv
     }
 
@@ -1115,7 +1115,13 @@ class SettingsOverlay(
      * @return 取值那个 TextView（第五十五轮：ADB 页要在操作后**原地刷新**取值，
      *         所以这里把视图交出去，而不是只往 body 里塞。
      */
-    private fun kvRow(label: String, value: String, ok: Boolean, valueColor: Int? = null): TextView {
+    private fun kvRow(
+        label: String,
+        value: String,
+        ok: Boolean,
+        valueColor: Int? = null,
+        parent: LinearLayout = hostCol,
+    ): TextView {
         val holder = FrameLayout(context)
         holder.addView(
             Ui.text(context, label, 16f, pal.textDim).apply { gravity = Gravity.CENTER_VERTICAL },
@@ -1128,8 +1134,8 @@ class SettingsOverlay(
             readout,
             FrameLayout.LayoutParams(-2, -1, Gravity.CENTER_VERTICAL or Gravity.END),
         )
-        hostCol.addView(holder, LinearLayout.LayoutParams(-1, KV_ROW_H))
-        hairline()
+        parent.addView(holder, LinearLayout.LayoutParams(-1, KV_ROW_H))
+        hairline(parent)
         return readout
     }
 
@@ -6146,9 +6152,23 @@ class SettingsOverlay(
         // alive 同时管「页面是否还在」和「后台轮询还要不要回调」——
         // 离开这一页（换页或关设置）必须取消轮询，但**绝不关热点**。
         var alive = true
+
+        // 共享目录运行期不会变：进页面取一次，之后每帧渲染不再做 mkdirs/stat。
+        val rootPath = LanTransferServer.rootDir(context).absolutePath
+
+        // 渲染闸门（第 19 项 Phase 1 闪屏修复）：
+        // 诊断包里一次「进页面 + 点启动」触发了近十次 paint，其中连续多帧画面完全一样，
+        // 每次 paint 都给四个控件无条件 setText（= 4 次 requestLayout），
+        // 还要把网卡枚举两遍。现在同一份状态只画一次，就绪/未就绪的抖动先压住。
+        val gate = LanTransferRenderGate()
+        val renderHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        var suppressedPaints = 0
+        var suppressedLoggedAt = 0L
         var autoHint = ""
+
         pageTeardown = {
             alive = false
+            renderHandler.removeCallbacksAndMessages(null)
             LanTransferAutoHotspot.cancel()
         }
 
@@ -6159,58 +6179,98 @@ class SettingsOverlay(
             bytes >= 1 shl 10 -> String.format("%.0f KB", bytes / 1024f)
             else -> "$bytes B"
         }
+
+        /**
+         * 只重建**文件列表这一块**（[listBox]）。
+         *
+         * 以前「刷新文件列表」走的是 `select(selectedKey)` —— 整页 `removeAllViews()`
+         * 重建，连左栏选中态、滚动位置和面板玻璃都一起重做。现在标题/说明/文件行
+         * 都挂在 [listBox] 自己下面，刷新只动这一块。
+         */
         fun paintFiles() {
             listBox.removeAllViews()
             val files = LanTransferServer.rootDir(context).listFiles()
                 ?.filter { it.isFile }
                 ?.sortedByDescending { it.lastModified() }
                 .orEmpty()
-            section("共享目录文件（${files.size} 个）")
+            section("共享目录文件（${files.size} 个）", listBox)
             // 第六十九轮：目录路径**始终**显示 ——
             // 传输目录搬到了公共 Download 目录，用户得一眼看到文件存哪儿
-            note("保存路径：${LanTransferServer.rootDir(context).absolutePath}")
+            note("保存路径：$rootPath", listBox)
             if (files.isEmpty()) {
                 return
             }
             for (f in files.take(10)) {
-                kvRow(f.name, fmtSize(f.length()), true)
+                kvRow(f.name, fmtSize(f.length()), true, parent = listBox)
             }
-            if (files.size > 10) note("… 还有 ${files.size - 10} 个文件")
+            if (files.size > 10) note("… 还有 ${files.size - 10} 个文件", listBox)
         }
-        fun paint() {
-            if (LanTransferServer.running) {
-                val rootPath = LanTransferServer.rootDir(context).absolutePath
-                // 热点还没起来时 resolveLanIp 会回退到 127.0.0.1 —— 那个地址手机扫不通，
-                // 所以地址没就绪就先不画码，等自动热点把 IP 等出来再补。
-                val ipReady = LanTransferAutoHotspotPolicy.isLanIpReady(
-                    LanTransferServer.currentLanIp(context)
-                )
-                val url = LanTransferServer.url(context)
-                status.text = buildString {
-                    when {
-                        ipReady -> append("运行中 · ").append(url)
-                        autoHint.isNotEmpty() -> append(autoHint)
-                        else -> append("服务已开，等待局域网地址…")
-                    }
-                    append("\n目录：").append(rootPath)
+
+        /** 当前这一帧的状态快照（纯数据，交给 [LanTransferRenderGate] 比较）。 */
+        fun snapshot(): LanTransferPageState {
+            if (!LanTransferServer.running) {
+                return LanTransferPageState(false, false, "", autoHint, rootPath)
+            }
+            val ip = LanTransferServer.currentLanIp(context)
+            val ready = LanTransferAutoHotspotPolicy.isLanIpReady(ip)
+            // 已经拿到 IP 就直接用它拼地址：`url(context)` 会把网卡再枚举一遍，
+            // 一次刷新扫两遍 `NetworkInterface` 在车机上是几十毫秒的主线程开销。
+            val address = if (ready) LanTransferServer.url(ip) else ""
+            return LanTransferPageState(true, ready, address, autoHint, rootPath)
+        }
+
+        /**
+         * 把一帧状态写进视图。
+         *
+         * 闸门只保证「两份状态不同」，但不同状态也可能渲染出同一段文案
+         * （比如运行中就绪以后，hint 的差别被地址盖住了）——
+         * 逐控件再比一次，文案没变就不碰这个 TextView，省掉一次 requestLayout。
+         */
+        fun apply(state: LanTransferPageState) {
+            val statusText = state.statusText
+            if (status.text.toString() != statusText) status.text = statusText
+            val toggleText = state.toggleText
+            if (toggle.text.toString() != toggleText) toggle.text = toggleText
+            val qrText = if (state.showQr) state.address else ""
+            if (qr.text != qrText) qr.text = qrText
+            val hintText = state.qrHintText
+            if (qrHint.text.toString() != hintText) qrHint.text = hintText
+        }
+
+        /**
+         * 画一帧。
+         *
+         * @param force 用户直接操作（启动 / 停止）时跳过抖动抑制 ——
+         *              操作反馈必须立刻出现，不能等一个去抖窗口
+         * @param logReady 这一帧是不是「自动热点地址刚就绪」触发的；
+         *                 只有**真的画出来**才记「已就绪」，重复回调不再刷同样的日志
+         */
+        fun paint(force: Boolean = false, logReady: Boolean = false) {
+            if (!alive) return
+            val next = snapshot()
+            val now = android.os.SystemClock.uptimeMillis()
+            if (force) {
+                gate.force(next, now)
+            } else if (!gate.offer(next, now)) {
+                suppressedPaints++
+                // 限频：一次抖动风暴只落一条，日志本身不能变成刷屏源
+                if (now - suppressedLoggedAt >= 2_000L) {
+                    Logx.d(LogTags.LAN, "局域网页：状态未变，跳过重绘", "skipped" to suppressedPaints)
+                    suppressedLoggedAt = now
                 }
-                toggle.text = "停止服务"
-                // —— 二维码跟着地址走（token / 端口 / 热点 IP 变了都要变）
-                qr.text = if (ipReady) url else ""
-                qrHint.text = if (ipReady) {
-                    "手机扫这个码，直接打开上传 / 下载页面"
-                } else {
-                    "二维码会在地址就绪后自动出现"
+                // 抖动被压住不代表永远不落定：窗口结束时再提交一次，
+                // 避免「真实变化被去抖窗口吞掉」。
+                val wait = gate.recheckInMs(now)
+                if (wait > 0L) {
+                    renderHandler.removeCallbacksAndMessages(null)
+                    renderHandler.postDelayed({ paint() }, wait)
                 }
-            } else {
-                status.text = buildString {
-                    append("未启动。端口顺序探测 18765..18775、URL 必须带 token；启动后把地址贴到电脑浏览器即可上传/下载。")
-                    if (autoHint.isNotEmpty()) append("\n").append(autoHint)
-                }
-                toggle.text = "启动局域网传输"
-                // 没启动时没有地址 → 不画码（留白比画一个扫不通的码强）
-                qr.text = ""
-                qrHint.text = "启动服务后这里会出现二维码"
+                return
+            }
+            apply(next)
+            if (logReady && next.ipReady) {
+                // 排障场景：热点自动拉起后地址终于出现 —— 记下结果（token 不回显）
+                Logx.i(LogTags.LAN, "自动热点：局域网地址已就绪")
             }
         }
 
@@ -6224,9 +6284,7 @@ class SettingsOverlay(
             override fun onReady(url: String) {
                 if (!alive) return
                 autoHint = ""
-                // 排障场景：热点自动拉起后地址终于出现 —— 记下结果（token 不回显）
-                Logx.i(LogTags.LAN, "自动热点：局域网地址已就绪")
-                paint()
+                paint(logReady = true)
             }
 
             override fun onDegraded(text: String) {
@@ -6237,22 +6295,28 @@ class SettingsOverlay(
                 paint()
             }
         }
+
+        /**
+         * 准备热点，并画出**首帧**。
+         *
+         * 先把 `ensure()` 同步返回的入口态折算成提示，再统一画一次 ——
+         * 以前是「画一帧 → 再补一条提示」（开页就重排两次）。
+         * `runCatching`：热点状态读不到时也不能让整页没有首帧。
+         */
         fun ensureHotspot() {
-            val state = LanTransferAutoHotspot.ensure(context, autoListener)
-            when (state) {
+            when (runCatching { LanTransferAutoHotspot.ensure(context, autoListener) }.getOrNull()) {
                 LanTransferAutoHotspot.EntryState.AUTO_ENABLING -> {
                     autoHint = LanTransferAutoHotspotPolicy.HINT_ENABLING
-                    paint()
                 }
                 LanTransferAutoHotspot.EntryState.WAIT_IP -> {
                     if (autoHint.isEmpty()) autoHint = LanTransferAutoHotspotPolicy.HINT_WAITING_IP
-                    paint()
                 }
                 LanTransferAutoHotspot.EntryState.READY -> {
                     autoHint = ""
-                    paint()
                 }
+                null -> Unit
             }
+            paint()
         }
 
         toggle.setOnClickListener {
@@ -6263,12 +6327,14 @@ class SettingsOverlay(
                 LanTransferAutoHotspot.cancel()
                 autoHint = ""
                 LanTransferServer.stop()
-                paint()
+                paint(force = true)
                 return@setOnClickListener
             }
             val root = LanTransferServer.rootDir(context)
+            var wroteWelcome = false
             if (root.listFiles().isNullOrEmpty()) {
                 File(root, "欢迎使用.txt").writeText("把文件放到这个目录即可在车机与电脑之间传输。")
+                wroteWelcome = true
                 // 排障场景：共享目录是空的 —— 记下已放入的欢迎文件
                 Logx.i(LogTags.LAN, "共享目录为空，已写入欢迎文件", "dir" to root.absolutePath)
             }
@@ -6278,16 +6344,19 @@ class SettingsOverlay(
                 context,
                 onStarted = {
                     Logx.i(LogTags.LAN, "局域网传输启动回调成功", "url" to it)
-                    val ipReady = LanTransferAutoHotspotPolicy.isLanIpReady(
-                        LanTransferServer.currentLanIp(context)
-                    )
+                    // 用户直接操作：立刻落一帧；提示文案按**已经画出来的状态**选，
+                    // 不再为了一个 Toast 把网卡再枚举一遍。
+                    paint(force = true)
+                    val ipReady = gate.current?.ipReady == true
                     Toast.makeText(
                         context,
                         if (ipReady) "已启动：$it" else "服务已启动，正在准备热点与局域网地址…",
                         Toast.LENGTH_LONG,
                     ).show()
-                    paint()
                     ensureHotspot()
+                    // 空目录启动时会写一个欢迎文件：列表跟着变一次，
+                    // 非空目录则不动（不为了刷新而重建一遍行）。
+                    if (wroteWelcome) paintFiles()
                 },
                 onError = {
                     // 排障场景：服务起不来 —— 记下失败原因
@@ -6297,12 +6366,13 @@ class SettingsOverlay(
             )
             paint()
         }
-        actionButton("刷新文件列表", full = true) { select(selectedKey) }
+        // 刷新只重建列表本身，不再 `select(selectedKey)` 整页重建。
+        actionButton("刷新文件列表", full = true) { paintFiles() }
         hostCol.addView(listBox, LinearLayout.LayoutParams(-1, -2))
-        paint()
         paintFiles()
         // 一进这一页就自动准备热点（需求：打开局域网传输时热点没开就自动开）；
         // 服务已经在跑时只接着等地址，不会重复下发开启指令。
+        // 首帧在 ensureHotspot 里画 —— 先算提示再画，开页只重排一次。
         ensureHotspot()
     }
 
