@@ -1892,25 +1892,11 @@ class MusicSessionTracker private constructor() {
             origin: MediaKeyPolicy.Origin,
             sourceAlive: Boolean,
         ): Boolean {
-            val c = controller
+            // 第 333 轮返工：先做会话**活性**校验。缓存 controller 可能是播放器
+            // force-stop 后留下的死会话；拿它当「有会话」下发，系统会回退到
+            // 「最后一个媒体键接收者」，反而把播放器拉起来（BUG-20261203-02）。
+            val c = controllableController()
             val sessionForSource = c != null && c.packageName == source
-            // 第128轮：**QQ 音乐车机版优先走广播通道**。
-            // 它的会话是个「空壳」（metadata=null + state=0 + 没有 setCallback），
-            // transportControls 发过去没人接 —— 第126轮踩过。
-            //
-            // 但必须先确认它**还活着**（有会话或广播样本）：来源切走 / 应用已退出后，
-            // 原车迟到的回调不能再把它拉起来（这一轮修的「按媒体键打开播放器」）。
-            if (source == QqBroadcast.PACKAGE) {
-                val qqHandler = broadcastControl
-                if (qqHandler != null && (sessionForSource || sourceAlive)) {
-                    val ok = runCatching { qqHandler(action) }.getOrDefault(false)
-                    Logx.i(
-                        LogTags.MEDIA, "OEM 方控回调走 QQ 广播通道",
-                        "action" to action, "source" to source, "origin" to origin.name, "ok" to ok,
-                    )
-                    return ok
-                }
-            }
             if (sessionForSource) {
                 return when (action) {
                     MediaButtonTransport.ACTION_PLAY -> setPlaying(true)
@@ -1926,40 +1912,19 @@ class MusicSessionTracker private constructor() {
             }
             // —— 没有可控制的会话 ——
             //
-            // 以前这里（第131轮）对 ACTION_PLAY **无条件**拉起目标播放器：
-            // 结果用户只是按了一下方向盘的播放键，桌面就被拽到台前，或者
-            // 车机自己把自带音源叫醒。这一轮把「谁有资格拉起播放器」收进
-            // [MediaKeyPolicy.shouldDispatchWithoutSession]：
-            //   - 普通媒体键 + 来源已死 → 不拉，放行给系统；
-            //   - 来源还活着 → 只发定向播放事件（不打开界面）；
-            //   - 用户主动选源 → 允许拉起。
-            if (action != MediaButtonTransport.ACTION_PLAY) {
-                // 第203轮：没有 controller ≠ 命令过期。上一首/下一首先按
-                // 「当前来源 / 最后已知来源」定向，退不回来再走通用媒体键；
-                // 同一条命令 300ms 内只发一次（原车可能重复回调）。
-                if (
-                    action == MediaButtonTransport.ACTION_NEXT ||
-                    action == MediaButtonTransport.ACTION_PREVIOUS
-                ) {
-                    return routeSkipWithoutSession(action, source)
-                }
-                Logx.i(
-                    LogTags.MEDIA, "OEM 方控回调已过期，忽略",
-                    "action" to action, "source" to source,
-                    "origin" to origin.name, "current" to (c?.packageName ?: ""),
-                )
-                return false
+            // 第 333 轮：普通媒体键在没有**可用**会话时不再转发、也不再拉起播放器
+            // （BUG-20261203-02：方向盘第一次按键就把音乐应用拉到台前）。
+            //
+            // 但上一首/下一首是例外（第203轮 / BUG-20261202-04）：蓝牙音乐在后台时
+            // controller 会短暂为空，若把切歌也当「过期回调」丢掉，仪表切歌就要先
+            // 进入音乐应用才生效。这里只做包名定向或通用媒体键，不打开任何界面。
+            if (
+                action == MediaButtonTransport.ACTION_NEXT ||
+                action == MediaButtonTransport.ACTION_PREVIOUS
+            ) {
+                return routeSkipWithoutSession(action, source)
             }
-            if (!MediaKeyPolicy.shouldDispatchWithoutSession(origin, sourceAlive)) {
-                Logx.i(
-                    LogTags.MEDIA, "OEM 方控回调：没有活动会话，用户按键不拉起播放器",
-                    "action" to action, "source" to source, "origin" to origin.name,
-                    "current" to (c?.packageName ?: ""),
-                )
-                return false
-            }
-            // 用户主动选源：支持广播协议的第三方音乐应用优先走它自己的协议（会自己拉起界面并开始播）；
-            // 其它三方播放器才用启动 Intent。车机自带音源仍然不由我们接管。
+            // 用户在车机界面 / 原车媒体中心**明确选源**：唯一允许拉起播放器的例外。
             if (origin == MediaKeyPolicy.Origin.SOURCE_SELECTED) {
                 if (PlayTarget.isQqTarget(source)) {
                     val qqHandler = broadcastControl
@@ -1987,14 +1952,16 @@ class MusicSessionTracker private constructor() {
                 )
                 return false
             }
-            // 来源还活着，只是暂时没有 controller（会话重建 / 第三方广播样本）：
-            // 定向叫醒它，**不打开界面**。
-            sendTargetedPlayEvent(source, "OEM 方控：有源无会话")
+            // 普通媒体键（方向盘 / 旋钮）：没有**可用**会话就什么都不做 ——
+            // 不转发、不发定向播放事件、更不拉起播放器。这里刻意不再区分
+            // 「来源还活着」：QQ 车机版的广播样本分支最终会 startActivity
+            // (ACTION_VIEW) 把 App 拉到台前，正是验收判 FAIL 的那条路。
             Logx.i(
-                LogTags.MEDIA, "OEM 方控回调：有源无会话，定向播放",
+                LogTags.MEDIA, "OEM 方控回调：没有可用会话，忽略（不转发、不拉起播放器）",
                 "action" to action, "source" to source, "origin" to origin.name,
+                "sourceAlive" to sourceAlive, "current" to (c?.packageName ?: ""),
             )
-            return true
+            return false
         }
     }
 
@@ -2208,8 +2175,116 @@ class MusicSessionTracker private constructor() {
         return intentPlaying
     }
 
-    /** 当前可直接控制的会话包名；`null` = 没有会话（媒体键路径此时不应拉起 App）。 */
-    fun controllablePackage(): String? = controller?.packageName
+    /** 当前可直接控制的会话包名；`null` = 没有会话，或缓存的 controller 已被系统回收。 */
+    fun controllablePackage(): String? = controllableController()?.packageName
+
+    /**
+     * 当前可下发命令的会话控制器。
+     *
+     * 第 333 轮：不能直接读 `controller` —— 播放器被 force-stop 后，系统已经
+     * 销毁会话，但 tracker 在 2.5s 重扫之前还握着旧 controller。把它当成
+     * 「有会话」会让 85 下发给死会话，系统再回退到「最后一个媒体键接收者」，
+     * 反而把播放器**拉起**（BUG-20261203-02，AVD 已复现）。
+     *
+     * 这里在下发前做一次活性校验：播放态有效（非 NONE / STOPPED）且 token
+     * 仍在系统 active 列表里才算可用；失效就清记录、解绑，按无会话处理。
+     *
+     * @return 可用的 controller；缓存已失效时为 null（调用方必须按无会话吞键）
+     */
+    fun controllableController(): MediaController? {
+        val c = controller ?: return null
+        val state = runCatching { c.playbackState }.getOrNull()?.state
+        // 播放态已经说明没有目标时不做枚举（省一次 binder，也避免无谓惊动系统服务）。
+        val listed = if (MediaTargetLiveness.hasPlayableState(state)) isSessionListed(c) else false
+        if (MediaTargetLiveness.isUsable(state, listed)) return c
+
+        Logx.w(
+            LogTags.MEDIA, "缓存的会话已失效，清除且不再下发",
+            "pkg" to c.packageName,
+            "state" to (state ?: -1),
+            "listed" to listed,
+        )
+        dropDeadController(c)
+        // 这一条按无会话处理：宁可吞掉，也绝不把键发给死会话把 App 拉起来。
+        return null
+    }
+
+    /** 当前 controller 的 token 是否仍在系统的 active 会话列表里。 */
+    private fun isSessionListed(c: MediaController): Boolean {
+        val msm = manager ?: return true
+        val component = componentName() ?: return true
+        return runCatching {
+            msm.getActiveSessions(component).orEmpty().any { it.tokenKey() == c.tokenKey() }
+        }.getOrElse {
+            // 枚举失败（权限被收回 / 系统服务异常）不能把正常会话判死。
+            Logx.w(LogTags.MEDIA, "会话活性校验失败，按存活处理", it, "pkg" to c.packageName)
+            true
+        }
+    }
+
+    /** 把已经死掉的缓存 controller 从 records / 选中态里摘掉，并立刻触发一次重扫。 */
+    private fun dropDeadController(c: MediaController) {
+        val rec = records.remove(c.tokenKey())
+        if (rec != null) {
+            runCatching { rec.controller.unregisterCallback(rec.callback) }
+        }
+        if (controller === c) releaseController()
+        selectAndNotify("stale-controller")
+        requestRescan(debounceMs = 0)
+    }
+
+    /**
+     * 把一条**原始媒体键**定向转给当前会话（第 332 轮，媒体键接管运行时用）。
+     *
+     * ## 为什么需要
+     *
+     * 桌面在前台时 `MediaKeyRuntime` 持有顶层 `MediaSession`，系统会把**所有**
+     * 媒体键（85/126/127 以及 87 下一首 / 88 上一首 / 86 停止）先送到我们这里。
+     * 前三者归 `MusicController` 管；其余必须原样还给真实会话，否则「方控切歌」
+     * 会在桌面可见时整体失灵。
+     *
+     * 这里**不能**用 `AudioManager.dispatchMediaKeyEvent` 做回退 —— 那是全局派发，
+     * 会再次路由到我们自己的顶层会话，形成死循环。
+     *
+     * @return 会话是否接收了这条键（没有会话 / 会话不带 `FLAG_HANDLES_MEDIA_BUTTONS` 时为 false）
+     */
+    fun forwardMediaButton(event: KeyEvent): Boolean {
+        // 同样要过活性校验：缓存的死 controller 会把键转给已销毁的会话，
+        // 系统回退派发时反而把播放器拉起来。
+        val c = controllableController() ?: return false
+        val delivered = runCatching { c.dispatchMediaButtonEvent(event) }
+            .onFailure {
+                Logx.w(
+                    LogTags.MEDIA, "定向媒体键转发失败", it,
+                    "pkg" to c.packageName, "key" to event.keyCode, "action" to event.action,
+                )
+            }
+            .getOrDefault(false)
+        if (delivered) return true
+        // 会话没声明「处理媒体键」时，`dispatchMediaButtonEvent` 会直接返回 false。
+        // 此时退化为 transport（切歌/停止）——否则我们持有顶层会话期间方控切歌会失灵。
+        // 只在**按下**做一次：抬起也做就会切两首。
+        if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount > 0) return false
+        val sent = runCatching {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_MEDIA_NEXT -> c.transportControls.skipToNext()
+                KeyEvent.KEYCODE_MEDIA_PREVIOUS -> c.transportControls.skipToPrevious()
+                KeyEvent.KEYCODE_MEDIA_STOP -> c.transportControls.stop()
+                else -> return false
+            }
+            true
+        }.getOrElse {
+            Logx.w(LogTags.MEDIA, "transport 兜底失败", it, "pkg" to c.packageName, "key" to event.keyCode)
+            false
+        }
+        if (sent) {
+            Logx.i(
+                LogTags.MEDIA, "媒体键未收，改用 transport",
+                "pkg" to c.packageName, "key" to event.keyCode,
+            )
+        }
+        return sent
+    }
 
     fun playPause(source: String = "界面") {
         val c = controller
@@ -2253,6 +2328,59 @@ class MusicSessionTracker private constructor() {
             "desired" to toggle.desiredPlaying, "force" to toggle.force,
         )
         setPlaying(toggle.desiredPlaying, toggle.force)
+    }
+
+    /**
+     * 媒体键（85）的切换：**不参与连点仲裁**。
+     *
+     * [playPause] 里有 800ms 的「连点当成手抖」仲裁（见 [TransportIntent.toggleFromDisplayed]），
+     * 那是给界面按钮防抖的；媒体键的连按是用户明确的两下，201ms 内也必须切换两次
+     * （第 333 轮验收：旧 600ms 去重 + 800ms 仲裁把第二下吞了）。
+     *
+     * 这里只做「以界面显示态取反」，并且**绝不**在 controller 为空时走
+     * [playWithoutSession] —— 媒体键没有拉起播放器的语义。
+     */
+    fun playPauseFromMediaKey(source: String) {
+        val c = controller
+        if (c == null) {
+            // 调用方已经校验过 controllablePackage()，走到这里只可能是并发失效；
+            // 按无会话处理：什么都不做，绝不拉起播放器。
+            Logx.i(
+                LogTags.MEDIA, "播放/暂停（媒体键）：没有活动会话，忽略",
+                "source" to source,
+            )
+            return
+        }
+        val state = c.playbackState?.state ?: PlaybackState.STATE_NONE
+        val observedPlaying = TransportIntent.isObservedPlaying(state)
+        val displayed = current?.playing ?: observedPlaying
+        val desired = !displayed
+        // 实测已经等于目标态、界面却说不是 ⇒ 会话状态滞后，必须强推。
+        val force = observedPlaying == desired
+        Logx.i(
+            LogTags.MEDIA, "播放/暂停指令（媒体键，不参与连点仲裁）",
+            "pkg" to c.packageName, "source" to source, "state" to state,
+            "displayed" to displayed, "observed" to observedPlaying,
+            "desired" to desired, "force" to force,
+        )
+        setPlaying(desired, force)
+    }
+
+    /**
+     * 媒体键（126 / 127）的绝对播放/暂停：只对**已绑定会话**下发。
+     *
+     * 与 [setPlaying] 的区别只有一条：controller 为空时直接返回 false，
+     * 不走 [playWithoutSession] 的「叫醒 / 拉起播放器」分支。
+     */
+    fun setPlayingFromMediaKey(desired: Boolean): Boolean {
+        if (controller == null) {
+            Logx.i(
+                LogTags.MEDIA, "播放/暂停（媒体键）：没有活动会话，忽略",
+                "desired" to desired,
+            )
+            return false
+        }
+        return setPlaying(desired)
     }
 
     /**
@@ -2995,13 +3123,17 @@ class MusicSessionTracker private constructor() {
             LogTags.MEDIA, "按键接管（AudioManager）",
             "key" to keyName(keyCode), "reason" to reason,
         )
-        runCatching {
-            val ctx = appContext ?: return
-            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-            val up = SystemClock.uptimeMillis()
-            am.dispatchMediaKeyEvent(KeyEvent(up, up, KeyEvent.ACTION_DOWN, keyCode, 0))
-            am.dispatchMediaKeyEvent(KeyEvent(up, up + 1, KeyEvent.ACTION_UP, keyCode, 0))
-        }.onFailure { Logx.w(LogTags.MEDIA, "按键接管失败", it, "key" to keyName(keyCode)) }
+        // 桌面在前台时我们是系统的媒体键目标：不让出的话，这条全局键会被自己接住，
+        // 开机唤醒叫不醒音乐、车机多媒体兜底还会形成切换死循环。
+        MediaKeyRuntime.withSessionYielded {
+            runCatching {
+                val ctx = appContext ?: return@withSessionYielded
+                val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@withSessionYielded
+                val up = SystemClock.uptimeMillis()
+                am.dispatchMediaKeyEvent(KeyEvent(up, up, KeyEvent.ACTION_DOWN, keyCode, 0))
+                am.dispatchMediaKeyEvent(KeyEvent(up, up + 1, KeyEvent.ACTION_UP, keyCode, 0))
+            }.onFailure { Logx.w(LogTags.MEDIA, "按键接管失败", it, "key" to keyName(keyCode)) }
+        }
     }
 
     /** 按键名（便于在真机日志里直接看出按了哪个键）。 */
