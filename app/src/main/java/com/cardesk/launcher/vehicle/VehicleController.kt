@@ -26,6 +26,12 @@ import java.util.concurrent.CopyOnWriteArrayList
  */
 object VehicleController {
 
+    /** 启动期等待车控服务就绪的写入窗口（毫秒）。 */
+    private const val STARTUP_WRITE_WINDOW_MS = 15_000L
+
+    /** 启动期排队补发的轮询间隔（毫秒）。 */
+    private const val STARTUP_GATE_POLL_MS = 250L
+
     private val main = Handler(Looper.getMainLooper())
     private val observers = CopyOnWriteArrayList<(HvacState) -> Unit>()
 
@@ -99,14 +105,96 @@ object VehicleController {
     /** 是否有一笔「写入失败后的回读回滚」在等结果（用来把回滚结果也记下来）。 */
     private var rollbackPending = false
 
+    /**
+     * 启动期写入排队：车控服务未就绪时先攒着，就绪后补发。
+     *
+     * 冷启动时自动任务/进桌面任务会在服务回调之前集中写车，
+     * 不排队就会逐条失败并各弹一次 toast。
+     */
+    private val startupGate = StartupWriteGate(STARTUP_WRITE_WINDOW_MS)
+
+    /** automation 线程也会触发排期，volatile 保证补发轮询不会因可见性丢掉。 */
+    @Volatile
+    private var startupGatePumpScheduled = false
+
+    /**
+     * 正在执行补发的线程（主线程）；只有该线程上的失败计入这一轮汇总。
+     *
+     * 补发在 15s 窗口末尾/服务就绪瞬间进行，automation 与车辆信号线程也可能
+     * 恰在此刻直写；它们的失败不属于这一轮，必须照常提示，不能被吞进汇总。
+     */
+    @Volatile
+    private var flushThread: Thread? = null
+    private var suppressedWriteFailures = 0
+    private var lastSuppressedWriteReason: String? = null
+
+    /** 启动期排队中的写入条数（诊断页展示）。 */
+    val pendingStartupWrites: Int get() = startupGate.size
+
     private var appCtx: Context? = null
 
     /** 应用上下文（供信号/媒体等兼容通道延迟探测）。 */
     fun appContext(): Context? = appCtx
 
+    /**
+     * 启动期排队使用的时间源（默认系统时钟）。
+     *
+     * 生产路径没有理由替换它；单测注入假时钟才能精确卡到 15s 窗口边界。
+     */
+    internal var startupClock: () -> Long = { SystemClock.elapsedRealtime() }
+
+    /**
+     * 单测专用：注入假通道/假逻辑，绕过 [init] 的真机探测与异步连接。
+     *
+     * 「排队 → 补发 → 汇总一条 toast」要在 [VehicleController] 这一层验证，
+     * 但 [init] 依赖车机服务与平台探测，Robolectric 里跑不起来。
+     */
+    internal fun installForTest(
+        testGateway: VehicleGateway,
+        testLogic: HvacLogic,
+        context: Context,
+        clock: () -> Long,
+    ) {
+        gateway = testGateway
+        logic = testLogic
+        appCtx = context.applicationContext
+        startupClock = clock
+        startupGate.reset(clock())
+        startupGatePumpScheduled = false
+        flushThread = null
+        suppressedWriteFailures = 0
+        lastSuppressedWriteReason = null
+        rollbackPending = false
+        lastNotifiedState = null
+        lastWriteOk = true
+        lastWriteError = null
+        lastWriteAt = 0L
+        initialized = true
+    }
+
+    /** 单测专用：清掉排队、挂起的主线程任务与汇总状态，避免用例之间串场。 */
+    internal fun resetAfterTest() {
+        main.removeCallbacksAndMessages(null)
+        startupGate.clear()
+        startupGatePumpScheduled = false
+        flushThread = null
+        suppressedWriteFailures = 0
+        lastSuppressedWriteReason = null
+        rollbackPending = false
+        lastNotifiedState = null
+        lastWriteOk = true
+        lastWriteError = null
+        lastWriteAt = 0L
+        initialized = false
+        appCtx = null
+        startupClock = { SystemClock.elapsedRealtime() }
+    }
+
     fun init(context: Context, prefs: Prefs) {
         if (initialized) return
         initialized = true
+        // 冷启动计时从这里开始：窗口内车控服务未就绪的写入先排队，避免逐条失败弹 toast。
+        startupGate.reset(startupClock())
         appCtx = context.applicationContext
         // `car_signal` 信号变化 → 车身状态变化 → 桌面立刻刷新
         // （收到变化就 publishBodyState）。
@@ -233,15 +321,20 @@ object VehicleController {
 
     fun togglePower() = act("电源") { togglePower() }
     fun toggleAc() = act("A/C") { toggleAc() }
-    fun setAc(on: Boolean) = act("A/C") { setAc(on) }
+    /** @param deferUntilReady 启动期自动任务写入：服务未就绪时先排队，就绪后补发。 */
+    fun setAc(on: Boolean, deferUntilReady: Boolean = false) =
+        act("A/C", deferUntilReady) { setAc(on) }
     fun toggleAuto() = act("AUTO") { toggleAuto() }
-    fun setAuto(on: Boolean) = act("AUTO") { setAuto(on) }
+    fun setAuto(on: Boolean, deferUntilReady: Boolean = false) =
+        act("AUTO", deferUntilReady) { setAuto(on) }
     fun toggleCirculation() = act("循环模式") { toggleCirculation() }
-    fun setCirculation(inner: Boolean) = act("循环模式") { setCirculation(inner) }
+    fun setCirculation(inner: Boolean, deferUntilReady: Boolean = false) =
+        act("循环模式", deferUntilReady) { setCirculation(inner) }
     fun stepFan(delta: Int) = act("风量") { stepFan(delta) }
     /** MAX 风量：7↔3 两态切换，未开机先上电（场景页 MAX 键）。 */
     fun toggleMaxFan() = act("MAX风量") { toggleMaxFan() }
-    fun stepTemp(zone: Int, delta: Float) = act("温度") { stepTemp(zone, delta) }
+    // 温度同样是主/副驾两个独立属性：key 带 zone，避免将来进入启动排队时互相覆盖。
+    fun stepTemp(zone: Int, delta: Float) = act("温度", zone = zone) { stepTemp(zone, delta) }
     fun toggleSync() = act("双区同步") { toggleSync() }
     fun toggleDefrostFront() = act("前除霜") { toggleDefrostFront() }
     fun toggleDefrostRear() = act("后除霜") { toggleDefrostRear() }
@@ -249,9 +342,12 @@ object VehicleController {
 
     /** 按位掩码设吹风（face=1 / leg=2 / window=4）。 */
     fun setBlowingMask(mask: Int) = act("吹风模式(掩码)") { setBlowingMask(mask) }
-    fun cycleSeat(zone: Int, heat: Boolean) = act(if (heat) "座椅加热" else "座椅通风") { cycleSeat(zone, heat) }
-    fun setSeatLevel(zone: Int, heat: Boolean, level: Int) =
-        act(if (heat) "座椅加热" else "座椅通风") { setSeatLevel(zone, heat, level) }
+    fun cycleSeat(zone: Int, heat: Boolean) =
+        act(if (heat) "座椅加热" else "座椅通风", zone = zone) { cycleSeat(zone, heat) }
+    fun setSeatLevel(zone: Int, heat: Boolean, level: Int, deferUntilReady: Boolean = false) =
+        act(if (heat) "座椅加热" else "座椅通风", deferUntilReady, zone = zone) {
+            setSeatLevel(zone, heat, level)
+        }
 
     /**
      * 切驾驶模式（第九十五轮补丁）：给状态栏「驾驶模式 · xx」胶囊的快捷面板用。
@@ -574,17 +670,115 @@ object VehicleController {
         return afterKm == 0.0 || afterMs == 0L
     }
 
-    private inline fun act(op: String, block: HvacLogic.() -> Unit) {
+    private fun act(
+        op: String,
+        deferUntilReady: Boolean = false,
+        zone: Int? = null,
+        block: HvacLogic.() -> Unit,
+    ) {
         if (!initialized) {
             Logx.w(LogTags.HVAC, "空调操作被忽略（车控未初始化）", "op" to op)
             return
         }
+        // 去重键必须区分 zone：座椅加热/通风主驾与副驾是两个独立属性，
+        // 共用 "座椅加热" 会让后一条覆盖前一条，启动时静默丢一侧配置。
+        val key = if (zone != null) "$op:$zone" else op
+        // 仅启动期自动任务/进桌面任务（deferUntilReady=true）在服务未就绪时排队；
+        // 用户手动操作必须立即乐观更新，不能为等车控服务而卡住界面。
+        if (deferUntilReady && shouldQueueStartupWrite() &&
+            startupGate.submit(key, startupClock()) { performAct(op, block) }
+        ) {
+            // 排障场景：启动瞬间规则/进桌面任务集中触发时，要能看出它们没有立刻写车。
+            Logx.d(
+                LogTags.HVAC,
+                "车控操作排队（等待车机服务就绪）",
+                "op" to op,
+                "key" to key,
+                "pending" to startupGate.size,
+            )
+            scheduleStartupGatePump()
+            return
+        }
+        // 服务已就绪或窗口已过：这笔是更新的意图，丢掉同 key 尚未补发的旧值。
+        startupGate.remove(key)
+        performAct(op, block)
+    }
+
+    /** 真正执行一次车控动作；排队补发与正常路径共用。 */
+    private fun performAct(op: String, block: HvacLogic.() -> Unit) {
         val before = logic.writeAttempts
         logic.block()
         // 只有真的写过车才汇报结果（有些操作会因为值没变而直接返回）
         if (logic.writeAttempts != before) reportWriteResult(op)
         notifyChanged()
         scheduleResync()
+    }
+
+    /** 启动窗口内、车控服务尚未就绪时才排队。 */
+    private fun shouldQueueStartupWrite(): Boolean {
+        if (!this::gateway.isInitialized) return false
+        if (!startupGate.withinWindow(startupClock())) return false
+        return runCatching { !gateway.isServiceConnected() }.getOrDefault(false)
+    }
+
+    private val startupGatePump = object : Runnable {
+        override fun run() {
+            startupGatePumpScheduled = false
+            if (!initialized) return
+            val ready = runCatching { gateway.isServiceConnected() }.getOrDefault(false)
+            if (!ready && startupGate.withinWindow(startupClock())) {
+                startupGatePumpScheduled = true
+                main.postDelayed(this, STARTUP_GATE_POLL_MS)
+                return
+            }
+            flushStartupGate(deadline = !ready)
+        }
+    }
+
+    private fun scheduleStartupGatePump() {
+        if (startupGatePumpScheduled) return
+        startupGatePumpScheduled = true
+        main.postDelayed(startupGatePump, STARTUP_GATE_POLL_MS)
+    }
+
+    /**
+     * 补发启动期排队的写入。
+     *
+     * 补发期间即使失败也只汇总提示一次（[suppressedWriteFailures]），
+     * 避免「启动时一次弹好几条」；每笔失败仍按原逻辑记诊断日志并回读回滚。
+     */
+    private fun flushStartupGate(deadline: Boolean) {
+        val actions = startupGate.drain()
+        if (actions.isEmpty()) return
+        Logx.i(
+            LogTags.HVAC,
+            if (deadline) "启动期车控写入补发（等待超时）" else "启动期车控写入补发（服务已就绪）",
+            "count" to actions.size,
+            "ops" to actions.joinToString(",") { it.key },
+            "waitedMs" to if (deadline) STARTUP_WRITE_WINDOW_MS else -1L,
+        )
+        // 只汇总本线程（主线程）补发产生的失败；automation/信号线程恰在此刻的
+        // 直写失败仍按原逻辑立即提示，不能被算进这一轮。
+        flushThread = Thread.currentThread()
+        suppressedWriteFailures = 0
+        lastSuppressedWriteReason = null
+        try {
+            for (action in actions) {
+                runCatching { action.run() }.onFailure {
+                    Logx.e(LogTags.HVAC, "启动期补发车控操作异常", it, "key" to action.key)
+                }
+            }
+        } finally {
+            flushThread = null
+        }
+        val text = startupWriteFailureToast(suppressedWriteFailures, lastSuppressedWriteReason)
+        if (text != null) {
+            toast(text)
+            rollbackPending = true
+            main.post { resync() }
+        }
+        // 补发过程中（automation 线程）可能又排进了新动作；别让它们等到没人轮询。
+        if (startupGate.size > 0) scheduleStartupGatePump()
     }
 
     /**
@@ -609,6 +803,7 @@ object VehicleController {
         }
         val reason = gateway.lastError() ?: "通道 ${runCatching { gateway.id }.getOrDefault("?")} 未返回成功"
         lastWriteError = reason
+        val suppressed = flushThread === Thread.currentThread()
         // 排障场景：写入失败是用户最常反馈的问题——失败原因、是否回读回滚都要能看到。
         Logx.w(
             LogTags.HVAC,
@@ -617,10 +812,17 @@ object VehicleController {
             "channel" to runCatching { gateway.id }.getOrDefault("?"),
             "reason" to reason,
             "rollback" to "计划回读",
+            "toast" to if (suppressed) "suppressed" else "shown",
         )
-        toast("车控写入失败：$reason")
         // 回滚乐观值
         rollbackPending = true
+        if (suppressed) {
+            // 启动期补发：先记账，整轮结束只提示一条。
+            suppressedWriteFailures++
+            lastSuppressedWriteReason = reason
+            return
+        }
+        toast("车控写入失败：$reason")
         main.post { resync() }
     }
 
