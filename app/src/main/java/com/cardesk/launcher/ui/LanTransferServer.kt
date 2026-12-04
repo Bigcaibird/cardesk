@@ -230,10 +230,18 @@ object LanTransferServer {
     }
 
     /** 浏览器可用地址（L826-838、L834）。 */
-    fun url(context: Context): String {
-        val ip = resolveLanIp(context)
-        val host = if (ip.isEmpty()) "127.0.0.1" else ip
-        return "http://$host:$port/?t=$token"
+    fun url(context: Context): String = url(resolveLanIp(context))
+
+    /**
+     * 浏览器可用地址（**主机已知**时用这个重载）。
+     *
+     * [url] 每次调用都会重新枚举一遍网卡；设置页一帧里已经算过
+     * [currentLanIp] 之后再用它拼地址，就不必把 `NetworkInterface` 扫第二遍
+     * （车机上单次枚举可达几十毫秒，全在主线程上）。
+     */
+    fun url(host: String): String {
+        val h = if (host.isEmpty()) "127.0.0.1" else host
+        return "http://$h:$port/?t=$token"
     }
 
     private fun maskedUrl(context: Context): String {
