@@ -1208,14 +1208,30 @@ object OfficialMediaBridge {
             // 目标没变才发 —— 老实现校验的是 `source == sample.source`，
             // 现在目标是「歌名来源 **或** 兜底目标」，所以要按**新口径**重算一次，
             // 防止「已经切走的会话 / 已经改掉的媒体源」被旧回调误伤。
-            if (running && session == generation &&
-                source == MediaBridgePolicy.controlTargetFor(sample.source, controlTarget)
-            ) {
+            //
+            // 重算必须和上面**完全同一个表达式**（含 lastBridgeableSource 兜底）。
+            // 之前这里漏了兜底：样本和 controlTarget 都为空、只有 lastBridgeableSource
+            // 有值时，上面算出 luna 并通过了 acceptsControl / callbackCount++，
+            // 到了这里却重算成 ""，命令被静默丢掉（BUG-20261204-01）。
+            val currentTarget = MediaBridgePolicy.controlTargetFor(
+                sample.source,
+                controlTarget.ifEmpty { lastBridgeableSource },
+            )
+            if (running && session == generation && source == currentTarget) {
                 // 目标此刻还活着吗？—— 决定「没有会话时能不能拉起播放器」。
                 // `sample` 是原车拿到的**当前**样本；目标已经切走 / 已经死掉时它是别的来源（或空）。
                 val alive = sample.available && sample.source == source
                 commands?.send(action, source, origin, alive)
                 changed?.invoke()
+            } else {
+                // 丢弃也要留痕：否则「回调计数涨了、命令没下发」在日志里是个黑洞。
+                Logx.i(
+                    LogTags.MEDIA, "OEM 方控回调：目标已变化，丢弃",
+                    "action" to action, "source" to source, "currentTarget" to currentTarget,
+                    "sampleSource" to sample.source, "controlTarget" to controlTarget,
+                    "lastBridgeable" to lastBridgeableSource,
+                    "running" to running, "sameSession" to (session == generation),
+                )
             }
         }
         return true
