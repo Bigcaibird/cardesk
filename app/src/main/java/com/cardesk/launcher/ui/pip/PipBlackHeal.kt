@@ -357,6 +357,7 @@ object PipBlackHeal {
         blankStreakLimit: Int = BLANK_STREAK_LIMIT,
         darkBlankCanMeanLost: Boolean = false,
         externalOverlayOn: Boolean = false,
+        focusSuspended: Boolean = false,
     ): Decision {
         // —— 覆盖层闸（验收阻断项 1）——
         //
@@ -366,6 +367,18 @@ object PipBlackHeal {
         // 还会提前把 STAGE_NONE→RELAUNCH→REBUILD 的配额用光，等 360 退出时反而没得修。
         if (suspendedByOverlay(externalOverlayOn)) {
             return Decision(Action.NONE, "外部全屏覆盖层显示中（360 环影），暂停体检与自愈")
+        }
+        // —— 焦点闸（双画）——
+        //
+        // Android 9 全局只有一个 resumed Activity（见 [PipFocusPolicy]）。
+        // 双画下副画被暂停是布局的**常态**：它没有焦点，画面停住是必然的，
+        // 黑帧 / 盲帧 / 空帧全都不能当故障证据 —— 这时候自愈（RELAUNCH / REBUILD）
+        // 会重新 startActivity 抢焦点，把主画的地图按下去，制造出真正的事故。
+        //
+        // 连 task 跑出我们的虚拟屏也不在暂停态修：同一个抢焦点的道理。
+        // 等它成为主画（双画关闭 / 换位）那一轮，看门狗自然会把该修的修掉。
+        if (focusSuspended) {
+            return Decision(Action.NONE, "焦点在另一块画中画上（双画只有一块能 resume），停画是预期")
         }
         // —— 已经重建过还黑 → 放弃（绝不能无限重启承载应用）——
         if (healStage >= STAGE_REBUILD) {
