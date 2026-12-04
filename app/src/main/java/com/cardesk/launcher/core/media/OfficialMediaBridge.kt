@@ -159,6 +159,16 @@ object OfficialMediaBridge {
     @Volatile
     private var controlTarget: String = ""
 
+    /**
+     * 最后见过的**可桥接**来源包名（第203轮）。
+     *
+     * 样本会随屏幕熄灭 / 会话重建被清空，方控回调这时不能因此把目标也丢掉；
+     * 只记录真正可桥接的来源（三方在线播放器 / 系统蓝牙音乐），
+     * 不会把车机自带音源记进来。
+     */
+    @Volatile
+    private var lastBridgeableSource: String = ""
+
     @Volatile
     private var registered = false
 
@@ -626,6 +636,10 @@ object OfficialMediaBridge {
         cancelEmptySource()
         waitingForSource = false
         sample = next
+        // 第203轮：记住最后可桥接的来源。样本被清空后，方控仍能把切歌转给它。
+        if (next.available && MediaBridgePolicy.isBridgeable(next.source)) {
+            lastBridgeableSource = next.source
+        }
         if (running) worker.execute { publish(next) }
     }
 
@@ -664,6 +678,8 @@ object OfficialMediaBridge {
         // 第126轮：原车现在看到的到底是**哪个来源**的曲目。
         // 「方控控不到 QQ 音乐」时，这一行能一眼看出是广播来源还是会话来源。
         "controlTarget" to controlTarget,
+        // 第203轮：样本清空后，方控回退用的最后已知来源。
+        "lastBridgeableSource" to lastBridgeableSource,
         "sourceKind" to when (
             MediaBridgePolicy.pickSource(sessionSample.available, broadcastSample.available)
         ) {
@@ -1164,7 +1180,12 @@ object OfficialMediaBridge {
         }
         // 第128轮：目标不再要求「有样本」。
         // 有歌名时用歌名的来源；没有歌名时用「用户选的媒体源」当兜底目标。
-        val source = MediaBridgePolicy.controlTargetFor(sample.source, controlTarget)
+        // 第203轮：两者都没有时，退回最后见过的可桥接来源 —— 屏幕熄灭后
+        // 样本会被清空，但用户刚才在放的歌不该因此切不动。
+        val source = MediaBridgePolicy.controlTargetFor(
+            sample.source,
+            controlTarget.ifEmpty { lastBridgeableSource },
+        )
         if (!MediaBridgePolicy.acceptsControl(source)) {
             // 目标不能桥接（空 / 收音机 / USB / 系统多媒体）→ 不发，
             // 宁可不动也不碰原车音源（本文件顶部的红线）。

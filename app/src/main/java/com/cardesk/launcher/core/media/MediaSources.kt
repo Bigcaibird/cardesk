@@ -64,6 +64,12 @@ object MediaSources {
     /** QQ 音乐这个来源的 id（第126轮：QQ 广播的采纳条件要用）。 */
     const val QQ_ID = "qq"
 
+    /** 蓝牙音乐来源 id。它是**通路**，不是某个 App —— 解析默认源时不能锁到 App 上。 */
+    const val BLUETOOTH_ID = "bluetooth"
+
+    /** USB 音乐来源 id。同样只是通路（第203轮）。 */
+    const val USB_ID = "usb"
+
     /** `multimediaPackage(false)`：多媒体来源的候选包（按序取第一个已安装的）。 */
     val MULTIMEDIA_CANDIDATES = listOf("com.tencent.wecarflow", "com.ecarx.multimedia")
 
@@ -241,11 +247,17 @@ object MediaSources {
      *
      * - 来源不认识 → null；
      * - 「通用音乐」→ null（**不锁包**，跟随系统当前会话）；
+     * - **「蓝牙音乐」/「USB 音乐」→ null**（第203轮）：它们是音频**通路**，不是 App。
+     *   以前这里会落到「多媒体」的候选上，于是在装了车机自带音乐 App 的车机上，
+     *   用户把默认源设成蓝牙，启动时却被锁成了那个 App —— 桥把它当成
+     *   「用户显式锁定了车机自带音源」而永久让出方控，仪表切歌全失效
+     *   （BUG-20261202-04 复测失败的直接原因）。
      * - 目标没装 → null（调用方据此降级回通用音乐）。
      */
     fun resolveDefaultPackage(sourceId: String, isInstalled: (String) -> Boolean): String? {
         val source = byId(sourceId) ?: return null
         if (source.id == GENERIC_ID) return null
+        if (source.id == BLUETOOTH_ID || source.id == USB_ID) return null
         return packageFor(source.label, isInstalled)
     }
 

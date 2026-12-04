@@ -106,6 +106,8 @@ class MediaBridgePolicyTest {
                 "sourceKind",
                 "source",
                 "controlTarget",
+                // 第203轮：样本清空后，方控回退用的最后已知来源
+                "lastBridgeableSource",
                 "title",
                 // 第132轮：仪表有没有图
                 "artwork",
@@ -501,13 +503,49 @@ class MediaBridgePolicyTest {
     }
 
     @Test
+    fun shouldYieldToNative_lockedNativeLosesToActuallyPlayingBridgeableSource() {
+        val eligible = MediaBridgePolicy.eligiblePackages().first()
+        val native = "com.example.oem.player"
+
+        // 锁了车机自带音源，但手机蓝牙正在放 → 不让出。
+        // 否则桥会永久注销：手机被暂停、仪表和方控都拿不到蓝牙（BUG-20261202-04）。
+        assertFalse(
+            MediaBridgePolicy.shouldYieldToNative(
+                playingPackages = listOf("com.android.bluetooth"),
+                activeSessionPkg = null,
+                lockedPkg = native,
+            ),
+        )
+
+        // 锁了车机自带音源，但三方在线播放器正在放 → 也不让（锁只是偏好，不是一票否决）。
+        assertFalse(
+            MediaBridgePolicy.shouldYieldToNative(
+                playingPackages = listOf(eligible),
+                activeSessionPkg = eligible,
+                lockedPkg = native,
+            ),
+        )
+
+        // 什么都没在放 → 仍然让出，保留早期修复的意图（用户选定的车机音源别被抢走）。
+        assertTrue(
+            MediaBridgePolicy.shouldYieldToNative(
+                playingPackages = emptyList(),
+                activeSessionPkg = null,
+                lockedPkg = native,
+            ),
+        )
+    }
+
+    @Test
     fun snapshotKeywords_includeClaimDiagnostics() {
         // 真车排障第一眼要看的两行：接管了没有、接管的是谁。
         val keys = MediaBridgePolicy.snapshotKeywords()
         assertTrue(keys.contains("claimTarget"))
         assertTrue(keys.contains("nativeSourcePlaying"))
+        assertTrue(keys.contains("lastBridgeableSource"))
         assertEquals("已接管的播放入口", MediaBridgePolicy.labelFor("claimTarget"))
         assertEquals("车机自带音源正在放", MediaBridgePolicy.labelFor("nativeSourcePlaying"))
+        assertEquals("最后已知可桥接来源", MediaBridgePolicy.labelFor("lastBridgeableSource"))
     }
 
     // ------------------------------------------------------------ 系统蓝牙音乐（本次修复）
