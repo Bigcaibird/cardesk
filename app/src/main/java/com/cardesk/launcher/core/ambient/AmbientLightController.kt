@@ -163,9 +163,18 @@ object AmbientLightController {
 
     /** 渲染线程（懒创建；线程优先级压到后台 —— 氛围灯不能跟界面抢 CPU）。 */
     private fun renderHandler(): Handler {
-        render?.let { return it }
+        render?.let { if (it.looper.thread.isAlive) return it }
         synchronized(this) {
-            render?.let { return it }
+            render?.let { if (it.looper.thread.isAlive) return it }
+            // 上一帧抛了未捕获异常时渲染线程会直接死掉。线程一死，后续每次 post 都会
+            // 抛 IllegalStateException 且永远不恢复 —— 氛围灯会永久「哑火」。
+            // 这里换一条新线程，让下一次任务照常执行。
+            val dead = renderThread
+            if (dead != null) {
+                Logx.w(LogTags.AMBIENT, "渲染线程已退出，重建", "thread" to dead.name)
+                render = null
+                dead.quitSafely()
+            }
             val t = HandlerThread("cardesk-ambient-render", Process.THREAD_PRIORITY_BACKGROUND)
             t.start()
             renderThread = t
@@ -177,7 +186,19 @@ object AmbientLightController {
 
     /** 在渲染线程上跑一段（氛围灯状态的唯一入口）。 */
     private fun onRender(block: () -> Unit) {
-        renderHandler().post(block)
+        repeat(2) { attempt ->
+            try {
+                renderHandler().post(block)
+                return
+            } catch (e: IllegalStateException) {
+                // 极窄竞态：存活检查之后、post 之前线程刚好退出 —— 清缓存再重建一次。
+                if (attempt == 1) {
+                    Logx.w(LogTags.AMBIENT, "渲染线程不可用，丢弃本次任务", e)
+                    return
+                }
+                synchronized(this) { render = null }
+            }
+        }
     }
 
     /** 在主线程上跑一段（界面回调必须回主线程）。 */
