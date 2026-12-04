@@ -1,16 +1,16 @@
 {
   "schema": 1,
   "channel": "preview",
-  "version": "2.0.20-preview",
-  "versionCode": 4381,
-  "tag": "v2.0.20-preview",
-  "name": "CarDesk 4381 / 2.0.20-preview（开发版）",
-  "notes": "Cardesk 交流反馈群：170220182\n\n1. 车况卡与其它卡片统一拖拽：拖到下面一排更稳、不再轻易弹回，支持行内重排与重启后位置保持；\n2. 修复行内重排时可能导致自由卡片尺寸变化或消失的问题。",
-  "publishedAt": "2026-12-03T18:07:29Z",
+  "version": "2.0.21-preview",
+  "versionCode": 4382,
+  "tag": "v2.0.21-preview",
+  "name": "CarDesk 4382 / 2.0.21-preview（开发版）",
+  "notes": "Cardesk 交流反馈群：170220182\n\n1. 修复冷启动偶发提示「车控重载全部写入失败」：启动阶段写入改为静默排队，车控就绪后自动补发，手动操作仍即时生效；\n2. 修复局域网传输页面的闪屏与重复刷新；\n3. 修复蓝牙音乐在后台时，仪表/方向盘切歌需先进入音乐应用才生效的问题；\n4. 修复双画中画中地图黑屏、以及倒车 360 退出后画中画黑屏的问题；\n5. 修复方向盘第一次按键会打开音乐应用、中央扶手旋钮按键无法暂停/恢复的问题，并加强失效会话处理。",
+  "publishedAt": "2026-12-04T09:57:53Z",
   "apk": {
-    "name": "CarDesk-platform-ecarx-cardesk-4381-preview.apk",
-    "url": "cardesk/preview/CarDesk-platform-ecarx-cardesk-4381-preview.apk",
-    "size": 1509641,
-    "sha256": "49af8dfa4450fff98c096b904a55284592e6a63e9e907d90b1dd92709e9b834b"
+    "name": "CarDesk-platform-ecarx-cardesk-4382-preview.apk",
+    "url": "cardesk/preview/CarDesk-platform-ecarx-cardesk-4382-preview.apk",
+    "size": 1530757,
+    "sha256": "fe7c1d548159857ff69db3cd87fc62f4922871c38a4d5db11093bb5bc8e2abe0"
   }
 }
