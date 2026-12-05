@@ -69,15 +69,49 @@ class SystemStatusPolicyTest {
     }
 
     @Test
-    fun `移动数据关掉时蜂窝是零格并带禁用标志`() {
+    fun `明确没信号（实测零格）是斜线而不是未知`() {
+        // 第三百三十六轮：「明确没信号」只由**实测等级 0** 表达。
+        // 链路标志（mobileEnabled）不再能单独把图标判成斜线 ——
+        // 否则 TBox 一时没吭声就会被画成「没网络」。
         val s = SystemStatusPolicy.Snapshot(
             mobileKnown = true,
             mobileEnabled = false,
-            mobileLevel = 4,
+            mobileLevel = 0,
         )
         val cell = slotOf(s, SystemStatusPolicy.Kind.CELLULAR)!!
         assertEquals(0, cell.level)
         assertEquals(SystemStatusPolicy.SignalState.NO_SIGNAL, cell.signal)
+    }
+
+    @Test
+    fun `TBox 沉默时是未知而不是无信号（真车复现：接着 4G 却画斜线）`() {
+        // 真车实测场景：TBox 通道在，但 getSignalStrength() 返回 null、
+        // getNetworkType() 返回空串 ⇒ enabled=false / level=-1。
+        // 旧实现把它判成 NO_SIGNAL（画斜线），
+        // 而车机其实**接着 4G**（LTE CONNECTED）—— 用户说的「有网络却显示没网络」。
+        val s = SystemStatusPolicy.Snapshot(
+            mobileKnown = true,
+            mobileEnabled = false,
+            mobileLevel = SystemStatusPolicy.LEVEL_UNKNOWN,
+        )
+        val cell = slotOf(s, SystemStatusPolicy.Kind.CELLULAR)!!
+        assertEquals(SystemStatusPolicy.SignalState.UNKNOWN, cell.signal)
+        assertNotEquals(SystemStatusPolicy.SignalState.NO_SIGNAL, cell.signal)
+        assertEquals(SystemStatusPolicy.LEVEL_UNKNOWN, cell.level)
+    }
+
+    @Test
+    fun `实测有格数时以格数为准`() {
+        // 格数是硬证据：链路标志与实测冲突时（enabled=false 但读到了 3 格），
+        // 不能把图标判成「没信号」。
+        val s = SystemStatusPolicy.Snapshot(
+            mobileKnown = true,
+            mobileEnabled = false,
+            mobileLevel = 3,
+        )
+        val cell = slotOf(s, SystemStatusPolicy.Kind.CELLULAR)!!
+        assertEquals(3, cell.level)
+        assertEquals(SystemStatusPolicy.SignalState.NORMAL, cell.signal)
     }
 
     @Test
@@ -122,14 +156,116 @@ class SystemStatusPolicyTest {
         )
         assertEquals(SystemStatusPolicy.SignalState.UNKNOWN, SystemStatusPolicy.cellularSignal(unknownLevel))
 
-        val disabled = SystemStatusPolicy.Snapshot(mobileKnown = true, mobileEnabled = false, mobileLevel = 4)
-        assertEquals(SystemStatusPolicy.SignalState.NO_SIGNAL, SystemStatusPolicy.cellularSignal(disabled))
-
         val zero = SystemStatusPolicy.Snapshot(mobileKnown = true, mobileEnabled = true, mobileLevel = 0)
         assertEquals(SystemStatusPolicy.SignalState.NO_SIGNAL, SystemStatusPolicy.cellularSignal(zero))
 
+        // 第三百三十六轮：链路标志说「不在」但**实测有格数** ⇒ 以格数为准。
+        val enabledConflict = SystemStatusPolicy.Snapshot(
+            mobileKnown = true, mobileEnabled = false, mobileLevel = 4,
+        )
+        assertEquals(SystemStatusPolicy.SignalState.NORMAL, SystemStatusPolicy.cellularSignal(enabledConflict))
+
+        // 第三百三十六轮：链路标志说「不在」且**强度读不到** ⇒ 未知，不判没信号。
+        val silent = SystemStatusPolicy.Snapshot(
+            mobileKnown = true, mobileEnabled = false, mobileLevel = SystemStatusPolicy.LEVEL_UNKNOWN,
+        )
+        assertEquals(SystemStatusPolicy.SignalState.UNKNOWN, SystemStatusPolicy.cellularSignal(silent))
+
         val normal = SystemStatusPolicy.Snapshot(mobileKnown = true, mobileEnabled = true, mobileLevel = 2)
         assertEquals(SystemStatusPolicy.SignalState.NORMAL, SystemStatusPolicy.cellularSignal(normal))
+    }
+
+    // ------------------------------------------------------------------ 蜂窝等级换算（第三百三十五轮）
+
+    @Test
+    fun `RSRP 换算成四档（3GPP 阈值）`() {
+        // 阈值：≥-95 四格 / ≥-105 三格 / ≥-115 两格 / ≥-125 一格 / 更弱零格。
+        assertEquals(4, SystemStatusPolicy.levelFromRsrp(-95))
+        assertEquals(4, SystemStatusPolicy.levelFromRsrp(-80))
+        assertEquals(3, SystemStatusPolicy.levelFromRsrp(-100))
+        assertEquals(3, SystemStatusPolicy.levelFromRsrp(-105))
+        assertEquals(2, SystemStatusPolicy.levelFromRsrp(-110))
+        assertEquals(2, SystemStatusPolicy.levelFromRsrp(-115))
+        assertEquals(1, SystemStatusPolicy.levelFromRsrp(-120))
+        assertEquals(1, SystemStatusPolicy.levelFromRsrp(-125))
+        assertEquals(0, SystemStatusPolicy.levelFromRsrp(-130))
+        assertEquals(0, SystemStatusPolicy.levelFromRsrp(-140))
+    }
+
+    @Test
+    fun `RSRP 读不到时返回未知而不是零格`() {
+        // 关键回归：API 28 的 getLevel() 在车机 TBox 的 SignalStrength 上返回 0，
+        // 0 会被判成「无信号」—— 这正是「有网络却显示没网络」的根因。
+        assertEquals(
+            SystemStatusPolicy.LEVEL_UNKNOWN,
+            SystemStatusPolicy.levelFromRsrp(SystemStatusPolicy.LEVEL_UNKNOWN),
+        )
+    }
+
+    @Test
+    fun `RSRP 边界值不越档`() {
+        // 阈值是「≥ 某值即进上一档」，所以**刚好低于**阈值时要落到下一档：
+        // -96 < -95 ⇒ 三格；-106 < -105 ⇒ 两格；-116 < -115 ⇒ 一格；-126 < -125 ⇒ 零格。
+        assertEquals(3, SystemStatusPolicy.levelFromRsrp(-96))
+        assertEquals(2, SystemStatusPolicy.levelFromRsrp(-106))
+        assertEquals(1, SystemStatusPolicy.levelFromRsrp(-116))
+        assertEquals(0, SystemStatusPolicy.levelFromRsrp(-126))
+    }
+
+    @Test
+    fun `GSM ASU 换算成四档`() {
+        assertEquals(4, SystemStatusPolicy.levelFromAsu(31))
+        assertEquals(4, SystemStatusPolicy.levelFromAsu(26))
+        assertEquals(3, SystemStatusPolicy.levelFromAsu(21))
+        assertEquals(2, SystemStatusPolicy.levelFromAsu(15))
+        assertEquals(1, SystemStatusPolicy.levelFromAsu(8))
+        assertEquals(0, SystemStatusPolicy.levelFromAsu(0))
+    }
+
+    @Test
+    fun `GSM ASU 的 99（未知）不算零格`() {
+        // AOSP 用 99 表示「未知」，不能当成「0 格 = 没信号」。
+        assertEquals(SystemStatusPolicy.LEVEL_UNKNOWN, SystemStatusPolicy.levelFromAsu(99))
+        assertEquals(SystemStatusPolicy.LEVEL_UNKNOWN, SystemStatusPolicy.levelFromAsu(-1))
+        assertEquals(SystemStatusPolicy.LEVEL_UNKNOWN, SystemStatusPolicy.levelFromAsu(32))
+    }
+
+    @Test
+    fun `蜂窝等级读不到时是未知而不是无信号（用户反馈：有网络却显示没网络）`() {
+        // 场景：TBox 能读到网络类型（4G），但 SignalStrength 的字段没填 ⇒ 强度读不到。
+        // 期望：判「未知」（有链路、强度未知），**不是**「无信号」。
+        val s = SystemStatusPolicy.Snapshot(
+            mobileKnown = true,
+            mobileEnabled = true,
+            mobileLevel = SystemStatusPolicy.LEVEL_UNKNOWN,
+            mobileLabel = "4G",
+        )
+        val cell = slotOf(s, SystemStatusPolicy.Kind.CELLULAR)!!
+        assertEquals(SystemStatusPolicy.SignalState.UNKNOWN, cell.signal)
+        assertNotEquals(SystemStatusPolicy.SignalState.NO_SIGNAL, cell.signal)
+        assertEquals(SystemStatusPolicy.LEVEL_UNKNOWN, cell.level)
+    }
+
+    @Test
+    fun `蜂窝三态在 slots 上互不混淆`() {
+        fun stateOf(known: Boolean, enabled: Boolean, level: Int) =
+            slotOf(
+                SystemStatusPolicy.Snapshot(
+                    mobileKnown = known, mobileEnabled = enabled, mobileLevel = level,
+                ),
+                SystemStatusPolicy.Kind.CELLULAR,
+            )!!.signal
+
+        assertEquals(SystemStatusPolicy.SignalState.UNKNOWN, stateOf(false, false, -1))
+        // 第三百三十六轮：链路标志说「不在」但读到了 4 格 ⇒ 有信号（格数是硬证据）。
+        assertEquals(SystemStatusPolicy.SignalState.NORMAL, stateOf(true, false, 4))
+        // 第三百三十六轮：链路标志说「不在」且强度读不到 ⇒ 未知（**不是**没信号）。
+        assertEquals(SystemStatusPolicy.SignalState.UNKNOWN, stateOf(true, false, -1))
+        // 实测零格才是明确没信号。
+        assertEquals(SystemStatusPolicy.SignalState.NO_SIGNAL, stateOf(true, false, 0))
+        assertEquals(SystemStatusPolicy.SignalState.NO_SIGNAL, stateOf(true, true, 0))
+        assertEquals(SystemStatusPolicy.SignalState.UNKNOWN, stateOf(true, true, -1))
+        assertEquals(SystemStatusPolicy.SignalState.NORMAL, stateOf(true, true, 3))
     }
 
     // ------------------------------------------------------------------ 热点 / WiFi

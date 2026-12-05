@@ -228,6 +228,17 @@ object AdaptapiDayNight {
         false
     }
 
+    /**
+     * 把已建好的 `Device` 句柄借给别的通道复用。
+     *
+     * `DeviceImpl` 的构造会在共享的 `VehicleSignalManager` 上注册信号回调，
+     * 重复建实例会攒出一串重复接收器 —— 所以蓝牙通道（[AdaptapiBluetooth]）
+     * 直接拿这里已有的句柄，不再自己 `Device.create` 一个。
+     *
+     * @return 句柄；null = 昼夜通道还没建（调用方自己建）
+     */
+    fun deviceForReuse(): Any? = device
+
     /** 最近一次有效读取或回调推送的夜间态快照（供主线程无锁读取，不触发 Binder IPC）。 */
     @Volatile
     private var cachedNightUi: Boolean? = null

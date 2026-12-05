@@ -705,12 +705,19 @@ class ShellStatusBar(context: Context) : View(context) {
     /**
      * 热点（[SystemStatusPolicy.Kind.HOTSPOT]）。
      *
-     * ## 形状（Phase 1 重画）
+     * ## 形状（第三百三十五轮重画：苹果的「双环链条」）
      *
-     * 旧版是「中心圆点 + 两道同心弧」，与 WiFi 的「点 + 弧」几乎是同一个图形 ——
-     * 用户根本分不出哪个是 WiFi、哪个是热点。现在改成
-     * **竖着的小设备 + 只朝右的两道辐射弧**：WiFi 是「点在下方、弧朝上」，
-     * 热点是「设备在左、弧朝右」，轮廓完全不同。
+     * 用户反馈「热点图标太丑，与其他图标不协调」，并点名要**苹果的热点图标**。
+     *
+     * 苹果 iOS 状态栏的 Personal Hotspot 图标就是**两个交扣的圆角方环**
+     * （SF Symbol `personalhotspot`：一条链子扣着另一条链子，
+     * 也被描述成「两个交叠的环 / 链条链接」）——
+     * 与「设备 + 辐射弧」那种「发射塔」画法完全不同。
+     *
+     * 所以这里画成**上下交扣的两个圆角方环**：
+     * - 上环偏左、下环偏右，中间交扣 ⇒ 一眼就是「链条链接」；
+     * - 线条粗细（2.2）与 WiFi / 蓝牙一致 ⇒ 与其他图标协调；
+     * - 轮廓与 WiFi（点 + 弧）、蜂窝（竖条）**完全不同** ⇒ 不会认错。
      *
      * ## 强调色 / 角标
      *
@@ -732,15 +739,18 @@ class ShellStatusBar(context: Context) : View(context) {
         val p = Paint(iconPaint).apply {
             this.color = color
             strokeWidth = 2.2f
+            style = Paint.Style.STROKE
         }
-        // 机身：一个竖着的小设备（内部坐标 26×26）。
-        tmp.set(x + 2.4f, y + 11.4f, x + 10.8f, y + 23.8f)
-        canvas.drawRoundRect(tmp, 2.2f, 2.2f, p)
-        // 只朝右的两道辐射弧：设备在「发」信号。
-        tmp.set(x + 11.3f - 4.2f, y + 17.7f - 4.2f, x + 11.3f + 4.2f, y + 17.7f + 4.2f)
-        canvas.drawArc(tmp, -52f, 104f, false, p)
-        tmp.set(x + 11.3f - 7.4f, y + 17.7f - 7.4f, x + 11.3f + 7.4f, y + 17.7f + 7.4f)
-        canvas.drawArc(tmp, -52f, 104f, false, p)
+        // 苹果「双环链条」：两个交扣的圆角方环（上环偏左、下环偏右）。
+        // 内部坐标 26×26，整体占 x2..x24 / y5..y21。
+        val linkW = 11.4f
+        val linkH = 8.2f
+        // 上环
+        tmp.set(x + 2.2f, y + 5.2f, x + 2.2f + linkW, y + 5.2f + linkH)
+        canvas.drawRoundRect(tmp, 3.4f, 3.4f, p)
+        // 下环（向右下错开，形成交扣）
+        tmp.set(x + 26f - 2.2f - linkW, y + 26f - 5.2f - linkH, x + 26f - 2.2f, y + 26f - 5.2f)
+        canvas.drawRoundRect(tmp, 3.4f, 3.4f, p)
 
         val text = StatusIconLayout.hotspotBadgeText(clients) ?: return
         badgePaint.textSize = StatusIconLayout.BADGE_TEXT_SIZE
@@ -788,8 +798,20 @@ class ShellStatusBar(context: Context) : View(context) {
      *
      * - [SystemStatusPolicy.SignalState.NORMAL]：`level` 根亮条 + 其余弱色空条；
      * - [SystemStatusPolicy.SignalState.NO_SIGNAL]：四根**实心弱条** + 一条斜线（飞行模式 / 无卡）；
-     * - [SystemStatusPolicy.SignalState.UNKNOWN]：四根**空心弱条**（读不到，不伪装成满格，
+     * - [SystemStatusPolicy.SignalState.UNKNOWN]：四根**空心条**（读不到，不伪装成满格，
      *   也不能跟「0 格」的实心弱条长得一样）。
+     *
+     * ## 第三百三十五轮：UNKNOWN 不再用灰色
+     *
+     * 用户反馈「有网络但显示没网络，颜色不好，灰色显得像是没有信号」。
+     *
+     * 旧实现 UNKNOWN 用 `Skin.overlayTop.faint`（弱色）画空心条 ——
+     * 而 `faint` 是「弱 / 关闭」语义色，于是**「读不到」看起来就是「没信号」**。
+     *
+     * 现在 UNKNOWN 用**正常墨色**画空心条：
+     * - 实心 = 有信号；
+     * - 空心（正常墨色）= 有链路、强度未知；
+     * - 实心弱条 + 斜线 = 明确没信号。
      */
     private fun drawCellular(
         canvas: Canvas,
@@ -813,7 +835,9 @@ class ShellStatusBar(context: Context) : View(context) {
                     // 内缩 0.6，让 1.2 的描边完整落在条内，看起来是「空心的四根」。
                     val hollow = RectF(bar.left + 0.6f, bar.top + 0.6f, bar.right - 0.6f, bar.bottom - 0.6f)
                     val stroke = Paint(iconPaint).apply {
-                        color = Skin.overlayTop.faint
+                        // 第三百三十五轮：用**正常墨色**而不是弱色 ——
+                        // 灰色是「弱 / 关闭」的语义色，用在这里会被读成「没网络」。
+                        color = Skin.overlayTop.text
                         strokeWidth = 1.2f
                     }
                     canvas.drawRoundRect(hollow, 1.4f, 1.4f, stroke)
