@@ -41,7 +41,7 @@ class DockBackdropPolicyTest {
             DockBackdropMode.WALLPAPER,
             DockBackdropPolicy.mode(
                 nativeInsets = true,
-                homeForeground = true,
+                desktopOnScreen = true,
                 minimalStyle = true,
                 hasWallpaper = true,
             ),
@@ -54,7 +54,7 @@ class DockBackdropPolicyTest {
             DockBackdropMode.OPAQUE,
             DockBackdropPolicy.mode(
                 nativeInsets = true,
-                homeForeground = true,
+                desktopOnScreen = true,
                 minimalStyle = true,
                 hasWallpaper = false,
             ),
@@ -67,7 +67,7 @@ class DockBackdropPolicyTest {
             DockBackdropMode.OPAQUE,
             DockBackdropPolicy.mode(
                 nativeInsets = true,
-                homeForeground = true,
+                desktopOnScreen = true,
                 minimalStyle = false,
                 hasWallpaper = true,
             ),
@@ -80,7 +80,7 @@ class DockBackdropPolicyTest {
             DockBackdropMode.OPAQUE,
             DockBackdropPolicy.mode(
                 nativeInsets = true,
-                homeForeground = false,
+                desktopOnScreen = false,
                 minimalStyle = true,
                 hasWallpaper = true,
             ),
@@ -93,7 +93,7 @@ class DockBackdropPolicyTest {
             DockBackdropMode.TRANSPARENT,
             DockBackdropPolicy.mode(
                 nativeInsets = false,
-                homeForeground = true,
+                desktopOnScreen = true,
                 minimalStyle = true,
                 hasWallpaper = true,
             ),
@@ -106,7 +106,7 @@ class DockBackdropPolicyTest {
             DockBackdropMode.OPAQUE,
             DockBackdropPolicy.mode(
                 nativeInsets = false,
-                homeForeground = false,
+                desktopOnScreen = false,
                 minimalStyle = true,
                 hasWallpaper = true,
             ),
@@ -126,7 +126,7 @@ class DockBackdropPolicyTest {
                 for (wallpaper in booleanArrayOf(true, false)) {
                     val mode = DockBackdropPolicy.mode(
                         nativeInsets = true,
-                        homeForeground = home,
+                        desktopOnScreen = home,
                         minimalStyle = minimal,
                         hasWallpaper = wallpaper,
                     )
@@ -141,25 +141,47 @@ class DockBackdropPolicyTest {
     }
 
     /**
-     * 切页现场：`homeForeground` 是**焦点**语义，切到导航页时画中画拿焦点，
-     * 桌面 `onPause` ⇒ false，切回首页 `onResume` ⇒ true。
+     * 切页现场（第三百三十四轮）：**窗口口径**下切页期间底色**不许变**。
      *
-     * 旧实现在这两个状态间切换的是 `Color.TRANSPARENT` ⇄ `0xFF162E2C`，
-     * 于是「原车栏」和「一条经典 Dock」交替闪。现在两边都必须不透明。
+     * 旧判据用 `homeForeground`（焦点口径）：切到导航页时画中画拿焦点，
+     * 桌面 `onPause` ⇒ false ⇒ 底色从壁纸底翻成实色 ⇒ **dock 栏样式跟着变**
+     * （真车 2026-12-05 反馈）。现在判据是 `desktopOnScreen`（窗口口径）：
+     * 切页时桌面窗口一直亮在屏幕上 ⇒ 每一步的底色必须完全一样。
      */
     @Test
-    fun `来回切页（焦点翻转）时底色都在不透明档`() {
-        val modes = listOf(true, false, true, false, true).map { home ->
+    fun `来回切页（窗口一直在屏幕上）时底色完全不变`() {
+        val modes = listOf(true, true, true, true, true).map { onScreen ->
             DockBackdropPolicy.mode(
                 nativeInsets = true,
-                homeForeground = home,
+                desktopOnScreen = onScreen,
                 minimalStyle = true,
                 hasWallpaper = true,
             )
         }
         assertTrue("切页过程中每一步都必须不透明", modes.none { it == DockBackdropMode.TRANSPARENT })
         assertEquals("首页=壁纸底", DockBackdropMode.WALLPAPER, modes[0])
-        assertEquals("离开首页=纯色底（盖住原车栏）", DockBackdropMode.OPAQUE, modes[1])
+        assertTrue(
+            "切页全程底色必须一致（不许换样式）：$modes",
+            modes.all { it == DockBackdropMode.WALLPAPER },
+        )
+    }
+
+    /**
+     * 别的 App 全屏盖上来（桌面 `onStop`）⇒ 窗口口径为 false ⇒ 铺实色。
+     *
+     * 这时面板盖在别的 App 上，壁纸底图跟画面无关，不能再拿它冒充毛玻璃。
+     */
+    @Test
+    fun `桌面窗口离开屏幕时铺实色`() {
+        assertEquals(
+            DockBackdropMode.OPAQUE,
+            DockBackdropPolicy.mode(
+                nativeInsets = true,
+                desktopOnScreen = false,
+                minimalStyle = true,
+                hasWallpaper = true,
+            ),
+        )
     }
 
     // ---------------------------------------------------------------- 绘制

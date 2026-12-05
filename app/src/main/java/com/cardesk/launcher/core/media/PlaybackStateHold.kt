@@ -77,6 +77,14 @@ class PlaybackStateHold(
         pausedSince = 0L
     }
 
+    /**
+     * 当前对外展示的播放态（null = 还没采过样）。
+     *
+     * 第三百三十四轮新增：**别的入口**要用同一个结论时就拿它，
+     * 而不是自己再判一遍（自己判就会出现两个口径打架）。
+     */
+    fun peek(): Boolean? = shown
+
     /** 下一次 [hold] 重新按第一拍采纳（换会话、清空媒体时用）。 */
     fun reset() {
         shown = null

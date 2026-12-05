@@ -579,6 +579,15 @@ class MusicSessionTracker private constructor() {
     /** 停滞是否已经报过（避免每 200ms 重复打同一条 INFO）。 */
     private var stallReported = false
 
+    /**
+     * 最近一拍「位置还在不在往前走」（第三百三十四轮）。
+     *
+     * 蓝牙会话（AVRCP）自报的播放态会自己翻，但位置一直在走 ——
+     * 所以「位置有没有推进」才是地面真相，这个结论喂给
+     * [PlaybackUiPolicy.uiPlaying] 和会话自报的状态合起来判。
+     */
+    private var positionAdvancing = false
+
     /** 上一次对外播报的播放态（用于只在播放/暂停切换时打日志）。 */
     private var lastReportedPlaying: Boolean? = null
 
@@ -1596,13 +1605,26 @@ class MusicSessionTracker private constructor() {
             else -> "占位"
         }
 
-        val observedPlaying = state?.state == PlaybackState.STATE_PLAYING
-        val observedPaused = state?.state == PlaybackState.STATE_PAUSED ||
-            state?.state == PlaybackState.STATE_STOPPED ||
-            state?.state == PlaybackState.STATE_NONE
-        val playing = resolvePlaying(observedPlaying, observedPaused)
+        // 第三百三十四轮：播放态**只认进度路径已经定好的那个结论**。
+        //
+        // 原来这里自己判（会话原始状态），而 [pushProgress]（200ms 一拍）判的是
+        // 「迟滞 + 停滞判据」之后的结论 —— 两条路**口径不同、结论可以相反**：
+        // 蓝牙会话（`com.android.bluetooth`）每 0.3~1s 推一次 metadata，
+        // 两条路一交替，音乐卡上的播放/暂停键就一直跳
+        // （真车 2026-12-05 反馈：「连接蓝牙音乐，音乐卡片播放按钮一直在播放和暂停跳动」）。
+        val playing = decidedPlaying(state)
 
-        val position = state?.position ?: 0L
+        // 位置同理：只认进度路径算好的那个（外推过的）。
+        //
+        // 原来这里推的是会话**原始**位置，而进度路径推的是**外推**位置 ——
+        // 蓝牙会话每 0.3~1s 推一次 metadata，两条路一交替，
+        // 进度条 / 歌词的位置就会来回跳。
+        //
+        // 换歌时例外：新歌的位置要回到会话给的值，不能沿用上一首的外推位置。
+        val position = when {
+            trackChanged -> state?.position ?: 0L
+            else -> last?.positionMs ?: (state?.position ?: 0L)
+        }
         val next = TrackInfo(
             pkg = pkg,
             title = title.ifEmpty { NO_PLAYBACK },
@@ -1763,22 +1785,50 @@ class MusicSessionTracker private constructor() {
     /**
      * 播放停滞检测。
      *
-     * 播放状态报 PLAYING、但进度超过 [PLAYBACK_STALL_MS] 没前进 [STALL_ADVANCE_MS] 以上，
+     * 播放状态报 PLAYING、但进度在 [PLAYBACK_STALL_MS] 内**跟不上真实时间**，
      * 就认为实际没在播放，UI 要显示成暂停。
+     *
+     * ## 第三百三十四轮：位置是地面真相
+     *
+     * 旧判据是「比上一次**有推进**的位置多走 [STALL_ADVANCE_MS]（200ms）才算推进」。
+     * 蓝牙会话（AVRCP）的位置**正好按真实时间 1:1 往前走**（每拍 ~200ms），
+     * 正好卡在 `> 200` 的**严格大于**边界上：这一拍常常只走了 199ms →
+     * 判成「没推进」→ 锚点不刷新 → 2.5s 后误判成「卡住」→
+     * 界面被改判成暂停，而歌其实在放。
+     *
+     * 现在改成：位置相对**窗口起点**的推进量要**跟得上真实时间走过的那段**
+     * （至少一半），才算「还在推进」。位置完全不动、或者只抖几毫秒，
+     * 仍然判成「卡住」（那条判据是「显示播放却没声音」的头号原因，不能丢）。
+     *
+     * 另外：**推进与否与会话自报的播放态无关** ——
+     * 蓝牙会话会在 PLAYING / PAUSED 之间自己翻，可位置一直在往前走。
+     * 所以这里不管会话说什么都照常算推进，结果写进 [positionAdvancing]，
+     * 由 [PlaybackUiPolicy] 拿去和会话自报的状态合起来判。
      *
      * @return true 表示「卡住了」
      */
     private fun isStalled(statePlaying: Boolean, positionMs: Long, nowMs: Long): Boolean {
-        if (!statePlaying) return false
-        val advanced = lastObservedMediaPos < 0 || positionMs > lastObservedMediaPos + STALL_ADVANCE_MS
-        if (advanced) {
+        if (lastObservedMediaPos < 0) {
+            // 还没锚过点：先记下窗口起点。
+            lastObservedMediaPos = positionMs
+            lastObservedMediaPosAt = nowMs
+            stallReported = false
+            positionAdvancing = false
+            return false
+        }
+        val advanced = positionMs - lastObservedMediaPos
+        val elapsed = nowMs - lastObservedMediaPosAt
+        // 跟得上真实时间（至少走了一半）⇒ 还在推进。
+        val keepingUp = advanced >= STALL_ADVANCE_MS || (elapsed > 0L && advanced * 2L >= elapsed)
+        positionAdvancing = keepingUp
+        if (keepingUp) {
             lastObservedMediaPos = positionMs
             lastObservedMediaPosAt = nowMs
             stallReported = false
             return false
         }
-        val stalled = nowMs - lastObservedMediaPosAt >= PLAYBACK_STALL_MS
-        if (stalled && !stallReported) {
+        val stalled = elapsed >= PLAYBACK_STALL_MS
+        if (stalled && statePlaying && !stallReported) {
             stallReported = true
             // 排障场景：状态报「在放」但进度不动 —— 真机「显示播放却没声音」的头号原因
             Logx.i(
@@ -1786,10 +1836,29 @@ class MusicSessionTracker private constructor() {
                 "pkg" to controller?.packageName,
                 "positionMs" to positionMs,
                 "lastAdvanceAt" to lastObservedMediaPosAt,
-                "stallMs" to (nowMs - lastObservedMediaPosAt),
+                "stallMs" to elapsed,
             )
         }
         return stalled
+    }
+
+    /**
+     * 界面播放态：**只认 [playingHold] 已经定好的结论**（第三百三十四轮）。
+     *
+     * 会话推 metadata 这条路**不再自己判**播放态 ——
+     * 它推得比进度路径频繁得多（蓝牙会话 0.3~1s 一次），
+     * 一旦在这里绕过迟滞与停滞判据，播放键就会在
+     * 「会话原始态」和「迟滞后的态」之间来回跳。
+     *
+     * 还没采过样（刚绑定会话、进度路径还没跑第一拍）时，先按会话原始态起手。
+     */
+    private fun decidedPlaying(state: PlaybackState?): Boolean {
+        playingHold.peek()?.let { return it }
+        val observedPlaying = state?.state == PlaybackState.STATE_PLAYING
+        val observedPaused = state?.state == PlaybackState.STATE_PAUSED ||
+            state?.state == PlaybackState.STATE_STOPPED ||
+            state?.state == PlaybackState.STATE_NONE
+        return resolvePlaying(observedPlaying, observedPaused)
     }
 
     private fun pushProgress() {
@@ -1813,6 +1882,8 @@ class MusicSessionTracker private constructor() {
         }
         // 排障场景：进度条上的位置是「外推」出来的，和会话上报的真实位置可能对不上。
         // 第三十三轮多带一个 `unknown`：会话没给位置时（position = -1）能一眼看出来。
+        // 第三百三十四轮再带两个：`stalledMs`（停滞了多久）与 `held`（迟滞后的结论）——
+        // 「会话说在放、界面却说暂停」时，这一行就能把两条判据的输入全带出来。
         if (observedPlaying) {
             Logx.d(
                 LogTags.MEDIA, "进度外推",
@@ -1822,6 +1893,9 @@ class MusicSessionTracker private constructor() {
                 "deltaMs" to (now - lastPositionAt),
                 "unknown" to positionTracker.positionUnknown,
                 "durationMs" to duration,
+                "stalledMs" to (now - lastObservedMediaPosAt),
+                "advancing" to positionAdvancing,
+                "held" to playingHold.peek(),
             )
         }
         // —— 状态说在放、但进度不前进 = 停滞
@@ -1835,7 +1909,10 @@ class MusicSessionTracker private constructor() {
         // 用户意图必须立刻生效，不能被下面的暂停迟滞拖住（resolvePlaying 会消费意图）。
         val hadIntent = hasUserTransportIntent()
         val playing = playingHold.hold(
-            resolvePlaying(PlaybackUiPolicy.uiPlaying(observedPlaying, stalledMs), observedPaused),
+            resolvePlaying(
+                PlaybackUiPolicy.uiPlaying(observedPlaying, positionAdvancing, stalledMs),
+                observedPaused,
+            ),
             now,
             immediate = hadIntent,
         )
@@ -2093,8 +2170,15 @@ class MusicSessionTracker private constructor() {
         // 暂停意图记在**会话记录**上（`Record.userPauseRequested`）
         // 有了它，播放状态变成 STOPPED 时也不会把暂停态元数据丢掉。
         if (!playing) currentRecord()?.userPauseRequested = true
-        // —— 乐观操作后重置停滞检测的时间锚
-        lastObservedMediaPosAt = if (playing) SystemClock.uptimeMillis() else 0L
+        // —— 乐观操作后重置停滞检测的窗口
+        //
+        // 第三百三十四轮：原来这里把锚点写成 `0L`（= 1970 年），
+        // 于是**下一拍**只要位置没前进 200ms，停滞判据立刻报「卡了几小时」→
+        // 界面被改判成暂停。现在统一走「重新锚点」：位置记成未知（-1），
+        // 下一拍由 [isStalled] 自己重新开窗口。
+        lastObservedMediaPos = -1L
+        lastObservedMediaPosAt = SystemClock.uptimeMillis()
+        stallReported = false
         applyPlayingUi(playing)
         // 第八十七轮：方控按下的瞬间就把新状态报给仪表，不要等下一次采样
         syncBridge(force = true)
