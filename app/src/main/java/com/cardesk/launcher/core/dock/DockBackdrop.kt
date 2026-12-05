@@ -49,6 +49,22 @@ enum class DockBackdropMode {
  * 上面照旧画 `featheredBlur`。两者采的是同一块壁纸、同一个矩阵，
  * 叠出来的观感仍是毛玻璃，但底下已经没有缝可以露出原车栏。
  *
+ * ## 第三百三十四轮：判据从「焦点」改成「窗口」（切页时 Dock 样式会变）
+ *
+ * 真车反馈（2026-12-05）：**切换页面时 dock 栏的样式会变**，
+ * 「像是 dock 栏下面多了一层什么」。
+ *
+ * 根因：这里的判据用的是 `homeForeground` —— 那是**焦点**口径
+ * （`onResume`/`onPause`）。切到导航页时画中画承载面（`ActivityView`）
+ * 把焦点抢走 → 桌面走 `onPause` → `homeForeground=false` ⇒ 根背景从
+ * `WALLPAPER`（壁纸底 + 羽化毛玻璃）翻成 `OPAQUE`（一条实色）⇒
+ * **dock 栏整条换了个样子**；切回首页又翻回去 —— 来回切页就在两种样式之间闪。
+ *
+ * 判据必须换成**窗口口径**（`onStart`/`onStop`，见
+ * [com.cardesk.launcher.core.HomeForeground.isOnScreen]）：
+ * 切页时桌面窗口一直亮在屏幕上（用户眼前就是我们的桌面），
+ * 只有别的 App 全屏盖上来时才会 `onStop`。
+ *
  * ## 关键不变量
  *
  * **预留区生效（`nativeInsets == true`）时，可见态永远不能返回
@@ -58,18 +74,18 @@ object DockBackdropPolicy {
 
     /**
      * @param nativeInsets 预留区是否生效（面板是否压在原车导航栏上）
-     * @param homeForeground 桌面是否前台（[com.cardesk.launcher.core.HomeForeground]）
+     * @param desktopOnScreen 桌面**窗口**是否还在屏幕上（`onStart`/`onStop` 口径）
      * @param minimalStyle 是否「通透极简」样式（`Prefs.dockStyle == DOCK_STYLE_MINIMAL`）
      * @param hasWallpaper 是否拿得到壁纸底图（[Glass.backdrop] 非空且未回收）
      */
     fun mode(
         nativeInsets: Boolean,
-        homeForeground: Boolean,
+        desktopOnScreen: Boolean,
         minimalStyle: Boolean,
         hasWallpaper: Boolean,
     ): DockBackdropMode = when {
-        // 桌面不在前台：面板盖在别的 App 上，壁纸底图跟画面无关，铺纯色。
-        !homeForeground -> DockBackdropMode.OPAQUE
+        // 桌面窗口不在屏幕上：面板盖在别的 App 上，壁纸底图跟画面无关，铺纯色。
+        !desktopOnScreen -> DockBackdropMode.OPAQUE
         // 经典玻璃样式：本来就是整条不透明底 + 玻璃卡面。
         !minimalStyle -> DockBackdropMode.OPAQUE
         // 预留区生效 + 有壁纸：不透明壁纸底，观感依旧是通透毛玻璃。

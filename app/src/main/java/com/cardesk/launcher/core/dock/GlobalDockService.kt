@@ -784,6 +784,17 @@ class GlobalDockService : Service() {
      * 交给纯函数 [DockBackdropPolicy]：预留区生效时**永远不透明** ——
      * 通透感改由 [DockWallpaperStripDrawable]（同一张壁纸底图、同一个矩阵）
      * 提供，和上层羽化模糊逐像素对齐，视觉不变、原车栏被彻底盖死。
+     *
+     * ## 第三百三十四轮：判据换成「窗口口径」
+     *
+     * 上面说的「切页 ⇒ 根背景在实色 / 壁纸底之间翻转」当时只解决了
+     * 「不许透明」这一半 —— 实色档（`OPAQUE`）照样会让 dock 栏**换一种样式**
+     * （用户 2026-12-05 反馈：「切换页面时 dock 栏样式会被改变，
+     * 像是 dock 栏下面多了一层什么」）。
+     *
+     * 根因是判据用了 `homeForeground`（焦点口径）：切到导航页时画中画拿焦点，
+     * 桌面 `onPause` ⇒ false。现在改成 [homeOnScreen]（窗口口径，
+     * `onStart`/`onStop`）：切页期间桌面窗口一直亮在屏幕上 ⇒ 底色不变。
      */
     private fun applyVisibleBackdrop() {
         val minimal = runCatching { prefs.dockStyle == Prefs.DOCK_STYLE_MINIMAL }
@@ -791,7 +802,11 @@ class GlobalDockService : Service() {
         val backdrop = Glass.backdrop
         val mode = DockBackdropPolicy.mode(
             nativeInsets = nativeInsets,
-            homeForeground = homeForeground,
+            // 第三百三十四轮：判据用**窗口口径**（桌面窗口还在不在屏幕上），
+            // 不用 `homeForeground` —— 那是焦点口径，切到导航页时画中画把焦点抢走，
+            // 桌面 `onPause` ⇒ false ⇒ 根背景从壁纸底翻成实色 ⇒ **dock 栏样式跟着变**
+            // （真车 2026-12-05 反馈：「切换页面时 dock 栏样式会被改变」）。
+            desktopOnScreen = homeOnScreen,
             minimalStyle = minimal,
             hasWallpaper = backdrop != null && !backdrop.isRecycled &&
                 backdrop.width > 0 && backdrop.height > 0,
@@ -801,6 +816,17 @@ class GlobalDockService : Service() {
             DockBackdropMode.TRANSPARENT -> applyRootBackground(null, android.graphics.Color.TRANSPARENT)
             DockBackdropMode.OPAQUE -> applyRootBackground(null, OPAQUE_BAR_COLOR)
         }
+        // 排障场景：用户报「切页时 dock 栏样式会变」时，这一行能直接看出
+        // 底色决策用的是哪个信号、判成了哪一档。
+        Logx.i(
+            LogTags.DOCK,
+            "可见态底色",
+            "mode" to mode.name,
+            "desktopOnScreen" to homeOnScreen,
+            "homeForeground" to homeForeground,
+            "nativeInsets" to nativeInsets,
+            "minimal" to minimal,
+        )
     }
 
     /** 给窗口（root）换一张背景 Drawable（壁纸底走这条），并回收上一张占位底图。 */
@@ -1028,6 +1054,11 @@ class GlobalDockService : Service() {
             "onScreen" to value,
             "focused" to homeForeground,
         )
+        // 第三百三十四轮：窗口口径变了，**可见态的根背景也要跟着重算** ——
+        // 底色决策现在用的是 `homeOnScreen`（见 [applyVisibleBackdrop]）。
+        // 别的 App 盖上来（onScreen=false）⇒ 铺实色；回到桌面（onScreen=true）
+        // ⇒ 回到壁纸底（通透极简）。
+        updateVisibility()
     }
 
     // ---------------------------------------------------------------- Dock 回调
