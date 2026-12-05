@@ -19,17 +19,19 @@ class StatusIconLayoutTest {
     // ------------------------------------------------------------------ 尺寸常量
 
     @Test
-    fun `间距口径保持 25 与 16`() {
-        assertEquals(25f, StatusIconLayout.ICON, 0f)
+    fun `间距口径保持 30 与 19`() {
+        // 第三百三十七轮：图标 25 → 30、间距 16 → 19（用户要求放大右侧图标）。
+        assertEquals(30f, StatusIconLayout.ICON, 0f)
         assertEquals(26f, StatusIconLayout.ICON_BASE, 0f)
-        assertEquals(16f, StatusIconLayout.ICON_GAP, 0f)
+        assertEquals(19f, StatusIconLayout.ICON_GAP, 0f)
     }
 
     @Test
-    fun `角标字号落在规格要求的 10 到 11px`() {
+    fun `角标字号落在规格要求的 13 到 14px`() {
+        // 第三百三十七轮：图标放大后角标同步放大（10.1px → 13.3px）。
         val onScreen = StatusIconLayout.BADGE_TEXT_SIZE * StatusIconLayout.ICON / StatusIconLayout.ICON_BASE
-        assertTrue("实际字号 $onScreen 应 ≥ 10", onScreen >= 10f)
-        assertTrue("实际字号 $onScreen 应 ≤ 11", onScreen <= 11f)
+        assertTrue("实际字号 $onScreen 应 ≥ 13", onScreen >= 13f)
+        assertTrue("实际字号 $onScreen 应 ≤ 14", onScreen <= 14f)
     }
 
     // ------------------------------------------------------------------ WiFi 弧段

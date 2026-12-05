@@ -13,14 +13,22 @@ package com.cardesk.launcher.core
  */
 object StatusIconLayout {
 
-    /** 连接图标实际绘制边长（px）。 */
-    const val ICON: Float = 25f
+    /**
+     * 连接图标实际绘制边长（px）。
+     *
+     * 第三百三十七轮：25 → 30（用户要求「状态栏图标再放大一些」）。
+     */
+    const val ICON: Float = 30f
 
     /** 图标内部坐标系的基准边长。 */
     const val ICON_BASE: Float = 26f
 
-    /** 相邻连接图标之间的距离（px）。 */
-    const val ICON_GAP: Float = 16f
+    /**
+     * 相邻连接图标之间的距离（px）。
+     *
+     * 第三百三十七轮：16 → 19（跟图标一起放大，避免大图标挤在一起）。
+     */
+    const val ICON_GAP: Float = 19f
 
     /** WiFi 最多 4 段弧（0..4 格）。 */
     const val WIFI_ARC_MAX: Int = 4
@@ -38,17 +46,24 @@ object StatusIconLayout {
     /**
      * 热点角标字号（内部坐标）。
      *
-     * 乘 `ICON / ICON_BASE`（25/26≈0.96）后约 10.1px，落在规格要求的 10–11px。
+     * 第三百三十七轮：10.5 → 11.5 —— 图标放大到 30px 后，
+     * 乘 `ICON / ICON_BASE`（30/26≈1.15）落地约 13.3px（原来 10.1px）。
+     *
+     * ⚠️ **不能再大了**：角标压在图标右上角，「99+」三个字符很宽，
+     * 再大就会蹭到左上那个圆角方环（内部坐标 x2.2..13.6）。
      */
-    const val BADGE_TEXT_SIZE: Float = 10.5f
+    const val BADGE_TEXT_SIZE: Float = 11.5f
 
     /**
      * 角标外框下沿（内部坐标）。
      *
      * 文字基线 = [BADGE_BOTTOM] - `Paint.descent()`，所以数字整体落在这条线以上；
      * 该值刻意小于热点图标的机身上沿（11.4），避免压住图标本体。
+     *
+     * 第三百三十七轮：10.8 → 10.2（角标字号变大后往上收一点，
+     * 让「99+」不蹭到左上角的圆角方环）。
      */
-    const val BADGE_BOTTOM: Float = 10.8f
+    const val BADGE_BOTTOM: Float = 10.2f
 
     /**
      * 热点角标文案。

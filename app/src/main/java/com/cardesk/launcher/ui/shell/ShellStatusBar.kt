@@ -1191,22 +1191,22 @@ class ShellStatusBar(context: Context) : View(context) {
         const val ICON_GAP = StatusIconLayout.ICON_GAP
 
         /** 油量图标的边长（24×24 视觉框）。第三百轮：21 → 18；第三百零二轮 ×1.39 → 25。 */
-        const val FUEL_ICON = 25f
+        const val FUEL_ICON = 30f
 
         /** 油量图标与百分比之间的距离。第三百轮：14 → 12；第三百零二轮微调 → 13。 */
-        const val FUEL_GAP = 13f
+        const val FUEL_GAP = 16f
 
         /** 油量百分比与时钟之间的距离。第三百轮：18 → 16；第三百零二轮微调 → 18。 */
-        const val CLOCK_GAP = 18f
+        const val CLOCK_GAP = 21f
 
         /**
          * 时钟字号（第三百轮新增：设计稿里 17:10 是这一行最重的一块，17px 粗体）。
          * 第三百零二轮 ×1.41 → 24 —— 放大倍数里给得最足的一项。
          */
-        const val CLOCK_TEXT_SIZE = 24f
+        const val CLOCK_TEXT_SIZE = 29f
 
         /** 油量百分比字号（第三百轮新增，14 = 与其它文字同一档；第三百零二轮 → 19）。 */
-        const val FUEL_TEXT_SIZE = 19f
+        const val FUEL_TEXT_SIZE = 23f
 
         /**
          * 顶部渐变遮罩的高度。
@@ -1243,10 +1243,10 @@ class ShellStatusBar(context: Context) : View(context) {
         const val TEMP_UNKNOWN_VALUE = -1
 
         /** 城市名字号（第三百轮：17 → 14；第三百零二轮 ×1.36 → 19）。 */
-        const val LOCATION_TEXT_SIZE = 19f
+        const val LOCATION_TEXT_SIZE = 23f
 
         /** 温度字号（第三百轮：22 → 14；裸元素后和城市名同一档；第三百零二轮 → 19）。 */
-        const val TEMP_TEXT_SIZE = 19f
+        const val TEMP_TEXT_SIZE = 23f
 
         // -------------------------------------------------- 翻页点（第三百轮新增）
 
@@ -1265,10 +1265,10 @@ class ShellStatusBar(context: Context) : View(context) {
         const val PAGE_DOT_CENTER_X = 888f
 
         /** 定位针占位宽。第三百轮：18 → 14（裸元素里不需要胶囊内边距）；第三百零二轮 → 20。 */
-        const val PIN_W = 20f
+        const val PIN_W = 24f
 
         /** 定位针与城市名之间的间距。第三百轮：8 → 6；第三百零二轮微调 → 7。 */
-        const val PIN_GAP = 7f
+        const val PIN_GAP = 8f
 
         /**
          * 定位针的放大倍数（第六十三轮）。
@@ -1278,7 +1278,7 @@ class ShellStatusBar(context: Context) : View(context) {
          * 第三百轮字缩到 14，倍数回到 1.0（不再放大）。
          * 第三百零二轮字放大到 19 ⇒ 倍数 1.45（水滴高 13.4 → 19.4，与文字同档）。
          */
-        const val PIN_SCALE = 1.45f
+        const val PIN_SCALE = 1.75f
 
         /** 城市名与分隔点之间的间距（当前未使用，保留）。 */
         const val SEP_W = 17f
@@ -1294,19 +1294,19 @@ class ShellStatusBar(context: Context) : View(context) {
          * 260 已经够 18 个中文字（正常城市名远够不着）。
          * 第三百零二轮：字号放大到 19 ⇒ 上限同步放宽到 320（仍够 16 个中文字）。
          */
-        const val LOC_MAX_W = 320f
+        const val LOC_MAX_W = 375f
 
         /** 分隔点半径。 */
         const val SEP_DOT_R = 1.1f
 
         /** 天气图标占位宽（第三百轮：21 → 16；第三百零二轮 ×1.375 → 22）。 */
-        const val WX_ICON_W = 22f
+        const val WX_ICON_W = 26f
 
         /** 天气图标与温度之间的间距（第三百轮：8 → 4；第三百零二轮微调 → 6）。 */
-        const val WX_ICON_GAP = 6f
+        const val WX_ICON_GAP = 7f
 
         /** 天气图标的显示边长（第三百轮：21 → 16；第三百零二轮 ×1.375 → 22）。 */
-        const val WX_ICON_SIZE = 22f
+        const val WX_ICON_SIZE = 26f
 
         /** 天气图标缩放比（[WeatherGlyphs] 的图形按 24×24 视觉框硬编码）。 */
         const val WX_ICON_SCALE = WX_ICON_SIZE / 24f
@@ -1322,6 +1322,6 @@ class ShellStatusBar(context: Context) : View(context) {
          * 给「城市名英文变长」留一点缓冲。
          * 第三百零二轮随整行微调 → 18。
          */
-        const val WEATHER_LOCATION_GAP = 18f
+        const val WEATHER_LOCATION_GAP = 21f
     }
 }
