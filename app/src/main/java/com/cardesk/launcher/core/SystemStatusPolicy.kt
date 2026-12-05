@@ -56,6 +56,18 @@ object SystemStatusPolicy {
      *
      * 注意：[NO_SIGNAL] 与 [UNKNOWN] 的标记必须**肉眼可区分**，
      * 不能都退化成「四根空条」（见 `StatusIconLayoutTest` / `ShellStatusBar.drawCellular`）。
+     *
+     * ## 第三百三十五轮：UNKNOWN 的颜色改了
+     *
+     * 用户反馈「有网络但显示没网络，颜色不好，灰色显得像是没有信号」。
+     *
+     * 根因是**「读不到」被画成了「弱色」**：旧实现在 [UNKNOWN] 下用
+     * `Skin.overlayTop.faint` 画空心条，而 `faint` 正是「弱 / 关闭」语义用的颜色 ——
+     * 于是「读不到」和「真没信号」在屏幕上**长得一样**，用户自然读成「没网络」。
+     *
+     * 现在 [UNKNOWN] 用**正常墨色**画空心条：
+     * 空心 = 「知道有链路但读不到强度」，实心 = 「有信号」，
+     * 斜线 = 「明确没信号」。三态一眼可分，**灰色不再承担「未知」语义**。
      */
     enum class SignalState {
         /** 正常：按等级亮条。 */
@@ -64,7 +76,7 @@ object SystemStatusPolicy {
         /** 移动数据关闭或无信号：弱色条 + 斜线。 */
         NO_SIGNAL,
 
-        /** 读不到：空心条。 */
+        /** 读不到：空心条（**正常墨色**，不再是灰色）。 */
         UNKNOWN,
     }
 
@@ -197,16 +209,50 @@ object SystemStatusPolicy {
     /**
      * 蜂窝信号状态（给绘制层用，纯逻辑）。
      *
-     * - 移动网络读不到 → [SignalState.UNKNOWN]；
-     * - 移动数据关闭，或等级为 0 → [SignalState.NO_SIGNAL]（禁用/无信号）；
-     * - 等级 -1（已知在蜂窝上但强度读不到）→ [SignalState.UNKNOWN]；
-     * - 其余 → [SignalState.NORMAL]。
+     * - 蜂窝状态完全读不到 → [SignalState.UNKNOWN]；
+     * - 等级 -1（强度读不到）→ [SignalState.UNKNOWN]（**不是**没信号）；
+     * - 等级 0（实测无信号）→ [SignalState.NO_SIGNAL]；
+     * - 其余（等级 1..4）→ [SignalState.NORMAL]。
+     *
+     * ## 第三百三十六轮：「读不到」不再等于「没信号」
+     *
+     * 上一轮的顺序是：
+     * ```
+     * !mobileKnown → UNKNOWN
+     * !mobileEnabled → NO_SIGNAL   ← 问题在这
+     * mobileLevel == 0 → NO_SIGNAL
+     * mobileLevel < 0 → UNKNOWN
+     * ```
+     * `mobileEnabled`（链路在不在）排在**强度读不到**前面 ⇒
+     * **车机 TBox 一时没吭声**（冷启动、休眠唤醒、4G 重注册）
+     * 时 `enabled=false`、`level=-1`，直接被判成 [NO_SIGNAL] ⇒
+     * 画成「弱色实条 + 斜线」= **「没网络」** ——
+     * 这正是用户报的「有网络但是显示没网络」，在 5572 上被完整复现：
+     * 该 AVD **确实有一张连着的 LTE 网络**（`MOBILE[LTE]` network{101}），
+     * 状态栏却画着无信号斜线。
+     *
+     * 现在把**强度读不到**提到最前面：
+     * - `mobileLevel < 0` ⇒ [UNKNOWN]（画**正常墨色空心条** = 有链路、强度未知）；
+     * - `mobileLevel == 0` ⇒ [NO_SIGNAL]（**实测**无信号，斜线是对的）；
+     * - `mobileLevel >= 1` ⇒ [NORMAL]（格数是硬证据，链路标志冲突时以格数为准）。
+     *
+     * ⇒ 「明确没信号」只由**实测等级 0** 表达；「读不到」永远不冒充它。
+     *
+     * ## [Snapshot.mobileEnabled] 的定位
+     *
+     * 它现在表示**「车机当前在蜂窝网络上」（正证据）**，
+     * 不再参与三态判定（等级已经是硬证据），保留在快照与签名里：
+     * 链路状态一变，签名就变 ⇒ 状态栏会跟着重画。
      */
     fun cellularSignal(s: Snapshot): SignalState = when {
+        // ① 蜂窝状态完全读不到（两条路都没给出结论）⇒ 未知。
         !s.mobileKnown -> SignalState.UNKNOWN
-        !s.mobileEnabled -> SignalState.NO_SIGNAL
-        s.mobileLevel == 0 -> SignalState.NO_SIGNAL
+        // ② 强度读不到 ⇒ 只知道「链路在不在」，不知道多强 ⇒ 未知。
+        //    **必须排在「没信号」前面**：TBox 沉默 ≠ 车机没网。
         s.mobileLevel < 0 -> SignalState.UNKNOWN
+        // ③ 实测 0 格 ⇒ 明确没信号（斜线画得没错）。
+        s.mobileLevel == 0 -> SignalState.NO_SIGNAL
+        // ④ 有格数 ⇒ 有信号（格数是硬证据）。
         else -> SignalState.NORMAL
     }
 
@@ -219,6 +265,56 @@ object SystemStatusPolicy {
         SignalState.NORMAL -> s.mobileLevel.coerceIn(1, LEVEL_MAX)
         SignalState.NO_SIGNAL -> 0
         SignalState.UNKNOWN -> LEVEL_UNKNOWN
+    }
+
+    /**
+     * 由 **RSRP（dBm）** 换算成 0..4 格（纯逻辑，可 JVM 单测）。
+     *
+     * ## 为什么自己算而不用 `SignalStrength.getLevel()`
+     *
+     * API 28 的 `SignalStrength.getLevel()` 内部走 `getLteLevel()`，
+     * 依赖 `mLteRsrp` 等**私有字段**；车机 TBox 反序列化出来的
+     * `SignalStrength` 若没填这些字段，`getLevel()` 会返回 0
+     * ⇒ 被上层判成「0 格 = 无信号」—— 这正是用户报的
+     * 「有网络但是显示没网络」。
+     *
+     * 但 API 28 的 `SignalStrength` **有公开的 LTE getter**
+     * （`getLteRsrp()` / `getLteRsrq()` / `getLteRssnr()`），
+     * 我们直接读这些字段自己换算，不依赖任何私有状态。
+     *
+     * 阈值取 3GPP TS 36.142 的 RSRP 定义（与 AOSP `getLteLevel()` 一致）：
+     *
+     * | 档位 | RSRP (dBm) |
+     * |---|---|
+     * | 4（极好） | ≥ -95 |
+     * | 3（好）   | ≥ -105 |
+     * | 2（一般） | ≥ -115 |
+     * | 1（弱）   | ≥ -125 |
+     * | 0（无）   | < -125 |
+     *
+     * @param rsrp RSRP dBm；[LEVEL_UNKNOWN] / 非法值 = 读不到
+     */
+    fun levelFromRsrp(rsrp: Int): Int = when {
+        rsrp == LEVEL_UNKNOWN -> LEVEL_UNKNOWN
+        rsrp >= -95 -> 4
+        rsrp >= -105 -> 3
+        rsrp >= -115 -> 2
+        rsrp >= -125 -> 1
+        else -> 0
+    }
+
+    /**
+     * 由 **GSM ASU（0..31，99=未知）** 换算成 0..4 格。
+     *
+     * 兼容非 LTE 的 2G/3G 链路（车机 TBox 走 GSM 时用得上）。
+     */
+    fun levelFromAsu(asu: Int): Int = when {
+        asu == LEVEL_UNKNOWN || asu > 31 || asu < 0 -> LEVEL_UNKNOWN
+        asu >= 26 -> 4
+        asu >= 21 -> 3
+        asu >= 15 -> 2
+        asu >= 8 -> 1
+        else -> 0
     }
 
     /**

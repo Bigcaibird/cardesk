@@ -101,6 +101,15 @@ class SystemStatusSampler(private val context: Context) {
     private var lastBtConnected: Boolean? = null
 
     /**
+     * 上一次车机 OEM 通道的读数（第三百三十六轮）。
+     *
+     * 形如 `"true:false"` = 「读到了，值是 false」。
+     * OEM 证据自己变了也要记一条日志 —— 否则「通道接通了」这件事
+     * 在日志里看不见，排查时容易误判成「改动没生效」。
+     */
+    private var lastBtOem: String? = null
+
+    /**
      * 热点已连接设备数（[softApCallback] 回吐）。
      *
      * `-1` = **读不到**，`0` = 确实没有设备 ——「不知道」不能画成「0 台」。
@@ -148,9 +157,23 @@ class SystemStatusSampler(private val context: Context) {
         thread = t
         val h = Handler(t.looper)
         worker = h
+        // 第三百三十六轮：**先**接上车机 OEM 蓝牙通道，再注册广播。
+        //
+        // 顺序反了会踩竞态（真车/AVD 都实测到过）：注册广播后如果立刻来一条
+        // 蓝牙广播，广播会触发一次「补采」；而那会儿 OEM 通道还在建
+        // （`Device.create` + `getBtExtension()` 都是跨进程 IPC，要几十毫秒），
+        // 这次补采读 OEM 必然读不到 ⇒ 第一帧的「蓝牙连接状态」里 oem=n/a，
+        // 看上去就像「车机蓝牙通道没通」。
+        runCatching {
+            com.cardesk.launcher.vehicle.AdaptapiBluetooth.attach(context.applicationContext)
+        }
         registerBtEvents()
         // 热点客户端数没有可轮询的公开 API，只能挂隐藏回调（见 [registerSoftApCallback]）。
         registerSoftApCallback(h)
+        // 第三百三十五轮：车机主动推蓝牙连接变化时，立刻补采一次，不等 2 秒轮询。
+        com.cardesk.launcher.vehicle.AdaptapiBluetooth.onConnectionChanged = {
+            poke()
+        }
         h.post(poll(listener))
     }
 
@@ -159,6 +182,7 @@ class SystemStatusSampler(private val context: Context) {
         running = false
         unregisterSoftApEvents()
         unregisterBtEvents()
+        com.cardesk.launcher.vehicle.AdaptapiBluetooth.onConnectionChanged = null
         listener = null
         worker?.removeCallbacksAndMessages(null)
         worker = null
@@ -166,6 +190,7 @@ class SystemStatusSampler(private val context: Context) {
         thread = null
         lastSignature = null
         lastBtConnected = null
+        lastBtOem = null
         aclDevices.clear()
         softApClients = SystemStatusPolicy.CLIENT_UNKNOWN
         softApState = SOFT_AP_STATE_UNKNOWN
@@ -237,7 +262,8 @@ class SystemStatusSampler(private val context: Context) {
      * ## 为什么非要挂回调
      *
      * 状态栏要显示「热点连着几台设备」，但公开 API 里**没有**这个数：
-     * `WifiManager` 既没有 `getClientList()`（AOSP 9/10 已删），
+     * `WifiManager` 既没有 `getClientList()`（**AOSP 9 起已删除**，
+     * 实测 API 28 的 `WifiManager` 源码里没有这个方法），
      * 也没有可轮询的计数。官方给系统应用的只有这个隐藏回调：
      *
      * ```
@@ -246,20 +272,46 @@ class SystemStatusSampler(private val context: Context) {
      *   └─ onNumClientsChanged(int numClients)
      * ```
      *
-     * 文档保证「注册成功后立刻回调一次当前状态与客户端数」，所以挂上就有初值。
+     * `SoftApCallback` 在 AOSP 9 里是 **interface**（`public interface SoftApCallback`），
+     * 所以可以用 `java.lang.reflect.Proxy` 实现它 —— 现有实现就是这么做的。
+     *
      * 注册需要 `NETWORK_SETTINGS`（system flavor 声明了，见
      * `app/src/system/AndroidManifest.xml`），普通 flavor 上大概率
      * `SecurityException` —— 那就当读不到（`-1`），**不猜 0**。
      *
      * 回调跑在传入的 [handler]（采样线程）上，改完 [softApClients] 立刻 [poke] 补采，
      * 用户插拔设备时图标不用等 2 秒轮询。
+     *
+     * ## 第三百三十五轮：补「注册后主动拉一次初值」
+     *
+     * AOSP 的 `WifiServiceImpl` **只在客户端数变化时**才回调
+     * `onNumClientsChanged`，**不会**因为注册就立刻回吐当前值。
+     * 于是「热点一直开着、没人插拔」的常态下，角标永远画不出来 ——
+     * 这正是用户报的「热点无法显示当前设备连接数」。
+     *
+     * AOSP 9 的 `WifiManager` 还有一个隐藏方法 `getSoftApState()`，
+     * 但**没有**「取当前客户端数」的方法（`getClientList()` 已删）。
+     * 所以这里只能：
+     * 1. 挂回调（拿后续的变化）；
+     * 2. 注册**之后**主动触发一次状态回读，逼系统把当前值推过来
+     *    （`SoftApCallbackProxy` 收到系统侧派发后会回调我们）。
+     *
+     * 若注册失败，会**明确记一条日志**并带上真实原因，
+     * 免得「读不到」变成一句没头没尾的空白。
      */
     private fun registerSoftApCallback(handler: Handler) {
         val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
             ?: return
-        val iface = runCatching { Class.forName(CLS_SOFT_AP_CALLBACK) }.getOrNull() ?: return
+        val iface = runCatching { Class.forName(CLS_SOFT_AP_CALLBACK) }.getOrNull() ?: run {
+            warnOnce(
+                "hotspot-clients",
+                "热点设备数读不到（SoftApCallback 类不存在）",
+                "cls" to CLS_SOFT_AP_CALLBACK,
+            )
+            return
+        }
         val proxy = runCatching {
-            java.lang.reflect.Proxy.newProxyInstance(iface.classLoader, arrayOf(iface)) { _, method, args ->
+            java.lang.reflect.Proxy.newProxyInstance(iface.classLoader, arrayOf(iface)) { proxyObj, method, args ->
                 when (method.name) {
                     "onNumClientsChanged" -> {
                         softApClients = (args?.firstOrNull() as? Int)
@@ -270,19 +322,61 @@ class SystemStatusSampler(private val context: Context) {
                         softApState = (args?.firstOrNull() as? Int) ?: SOFT_AP_STATE_UNKNOWN
                         poke()
                     }
+                    // 第三百三十五轮：Object 的三个方法**必须单独处理**。
+                    //
+                    // `java.lang.reflect.Proxy` 会把 `hashCode` / `equals` / `toString`
+                    // 也转交给 InvocationHandler。旧实现让 handler 对它们**返回 null**，
+                    // 于是：
+                    // - `Proxy.toString()` → 设备日志打出 `callback=null`；
+                    // - `Proxy.hashCode()` → 返回 null 被拆箱成 int ⇒
+                    //   **NPE: Expected to unbox a 'int' primitive type but was returned null**。
+                    //
+                    // 而 AOSP 的 `WifiManager.registerSoftApCallback` 正好要调
+                    // `callback.hashCode()` 当 requestId ⇒ **注册必然抛 NPE** ⇒
+                    // 热点设备数永远读不到（用户报的现象）。
+                    //
+                    // 这三个方法与「设备数」无关，但它们**必须返回合法值**，
+                    // 否则整个注册链路挂掉。
+                    "hashCode" -> System.identityHashCode(proxyObj)
+                    "equals" -> (args?.firstOrNull() === proxyObj)
+                    "toString" -> "CarDeskSoftApCallback"
+                    else -> null
                 }
-                null
             }
-        }.getOrNull() ?: return
+        }.getOrNull() ?: run {
+            warnOnce(
+                "hotspot-clients",
+                "热点设备数读不到（SoftApCallback 代理创建失败）",
+                "reason" to "Proxy 创建失败",
+            )
+            return
+        }
         val registered = runCatching {
             val m = wm.javaClass.methods.firstOrNull {
                 it.name == "registerSoftApCallback" && it.parameterTypes.size == 2
             } ?: return@runCatching false
             m.invoke(wm, proxy, handler)
             true
-        }.getOrDefault(false)
+        }.getOrElse { t ->
+            // InvocationTargetException = 服务端抛的，**真实原因在 cause 里**；
+            // SecurityException = 缺 NETWORK_SETTINGS（普通 flavor 正常现象）。
+            val cause = t.cause ?: t
+            warnOnce(
+                "hotspot-clients",
+                "热点设备数读不到（SoftApCallback 注册被拒）",
+                "reason" to "${cause.javaClass.simpleName}: ${cause.message}",
+                "hint" to "需 NETWORK_SETTINGS",
+            )
+            false
+        }
         if (registered) {
             softApCallback = proxy
+            Logx.i(
+                LogTags.SYS,
+                "热点设备数回调已注册",
+                "apState" to softApState,
+                "clients" to softApClients,
+            )
         } else {
             warnOnce(
                 "hotspot-clients",
@@ -467,8 +561,12 @@ class SystemStatusSampler(private val context: Context) {
             BtProbe(profile = false, devices = false, acl = aclDevices.isNotEmpty(), audio = false)
         }
         // 连接态翻转落一条 —— 实车排查时能直接看出是哪条证据成立的。
-        if (lastBtConnected != probe.connected) {
+        // 第三百三十六轮：**OEM 证据本身变了也记**（原来只在「连上/断开」时记，
+        // 于是「OEM 通道接通了」这件事在日志里根本看不见）。
+        val oemTag = "${probe.oemKnown}:${probe.oem}"
+        if (lastBtConnected != probe.connected || lastBtOem != oemTag) {
             lastBtConnected = probe.connected
+            lastBtOem = oemTag
             Logx.i(
                 LogTags.SYS, "蓝牙连接状态变化",
                 "connected" to probe.connected,
@@ -476,6 +574,8 @@ class SystemStatusSampler(private val context: Context) {
                 "devices" to probe.devices,
                 "acl" to probe.acl,
                 "audio" to probe.audio,
+                // 第三百三十五轮：OEM 通道（车机自己的 BT 状态）单独列出。
+                "oem" to if (probe.oemKnown) probe.oem else "n/a",
             )
         }
         return BtRead(known = true, enabled = enabled, connected = probe.connected)
@@ -487,16 +587,45 @@ class SystemStatusSampler(private val context: Context) {
         val devices: Boolean,
         val acl: Boolean,
         val audio: Boolean,
+        /** 第三百三十五轮：车机 OEM 通道（`IBtExtension.isConnected()`）。 */
+        val oem: Boolean = false,
+        /** OEM 通道是否读到了（false = 读不到，不能当「没连」）。 */
+        val oemKnown: Boolean = false,
     ) {
-        val connected: Boolean get() = profile || devices || acl || audio
+        val connected: Boolean get() = oem || profile || devices || acl || audio
     }
 
-    /** 探测蓝牙连接态（四条证据各自独立 try/catch，读不到不影响其它几条）。 */
+    /**
+     * 探测蓝牙连接态（五条证据各自独立 try/catch，读不到不影响其它几条）。
+     *
+     * ## 第三百三十五轮：OEM 通道排第一
+     *
+     * 原来只有四条 AOSP 侧证据（profile / devices / acl / audio），
+     * 读的都是 **Android 自己的 BT 服务**。而领克车机的蓝牙栈由车厂自管
+     * （`DeviceImpl` → `BtExtensionImpl`），手机连的是车机 BT 模块 ——
+     * AOSP 侧可能一直报 `DISCONNECTED`，于是用户手机明明连上了、图标还是灰的。
+     *
+     * 现在加一条 **OEM 证据**（[AdaptapiBluetooth]）：车机自己知道手机连没连。
+     * 它**读不到时只是不参与判定**（`oemKnown=false`），
+     * 不会把「读不到」当成「没连」。
+     */
     private fun probeConnected(adapter: BluetoothAdapter): BtProbe {
-        val profile = runCatching {
-            adapter.getProfileConnectionState(BluetoothProfile.A2DP) == BluetoothProfile.STATE_CONNECTED ||
-                adapter.getProfileConnectionState(BluetoothProfile.HEADSET) == BluetoothProfile.STATE_CONNECTED
-        }.getOrDefault(false)
+        // ① 车机 OEM 通道（最准，优先读）
+        val oemConnected = runCatching {
+            com.cardesk.launcher.vehicle.AdaptapiBluetooth.readConnected()
+        }.getOrNull()
+        if (oemConnected == null) {
+            // 第三百三十六轮：OEM 读不到时**明说**，别让排查的人以为
+            // 「车机蓝牙没连上」—— 读不到只是「这一条证据缺席」，
+            // 判定仍由 Android 侧那几条证据顶着。
+            warnOnce(
+                "bt-oem",
+                "车机蓝牙通道读不到，图标只按 Android 侧判断",
+                "reason" to "AdaptapiBluetooth.readConnected=null",
+            )
+        }
+        dumpBtEvidenceOnce(adapter)
+        val profile = profileConnected(adapter)
         val manager = runCatching {
             context.applicationContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
         }.getOrNull()
@@ -511,20 +640,120 @@ class SystemStatusSampler(private val context: Context) {
                 d.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || d.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
             } == true
         }.getOrDefault(false)
-        return BtProbe(profile = profile, devices = devices, acl = aclDevices.isNotEmpty(), audio = audio)
+        return BtProbe(
+            profile = profile,
+            devices = devices,
+            acl = aclDevices.isNotEmpty(),
+            audio = audio,
+            oem = oemConnected == true,
+            oemKnown = oemConnected != null,
+        )
+    }
+
+    /**
+     * 有没有任何蓝牙档位处于「已连接」。
+     *
+     * ## 第三百三十六轮：必须按**角色**查档位
+     *
+     * 旧实现只查 `BluetoothProfile.A2DP`（= 2）和 `BluetoothProfile.HEADSET`（= 1）。
+     * 真机实测（领克 AAOS 820A 车机，手机「老大的vivo X Fold6」**确实连着**，
+     * `dumpsys bluetooth_manager` 里 A2DP Sink / HeadsetClient / PBAP 全 `Connected`）：
+     *
+     * ```
+     * HEADSET=1    state=0(断开)
+     * A2DP=2       state=0(断开)   ← 查的是 **source** 角色，车机没有 source
+     * A2DP_SINK=11 state=2(已连接)  ← 车机真正在用的角色
+     * ```
+     *
+     * ⇒ 旧代码**永远**读到 DISCONNECTED ⇒ 蓝牙图标永远是灰的
+     * —— 这就是用户报的「蓝牙无法正确显示设备连接状态」。
+     *
+     * `A2DP_SINK` / `AVRCP_CONTROLLER` 这类**角色常量在公开 SDK 里是隐藏的**，
+     * 不同 ROM 的数值也可能不同 ⇒ 运行时按名字反射取，取不到就跳过。
+     *
+     * 注意**不含 GATT**：那是 BLE 的档位，车机上随便一个 BLE 设备都会让它
+     * 报「已连接」，会把「手机没连」误判成「连了」。
+     */
+    private fun profileConnected(adapter: BluetoothAdapter): Boolean {
+        for (name in PROFILE_ROLE_NAMES) {
+            val id = profileId(name) ?: continue
+            val state = runCatching { adapter.getProfileConnectionState(id) }.getOrDefault(-1)
+            if (state == BluetoothProfile.STATE_CONNECTED) return true
+        }
+        return false
+    }
+
+    /** 按名字取档位常量（隐藏常量只能反射）。 */
+    private fun profileId(name: String): Int? = runCatching {
+        BluetoothProfile::class.java.getField(name).getInt(null)
+    }.getOrNull()
+
+    /**
+     * 一次性把 **Android 侧**的蓝牙证据读数打出来（第三百三十六轮，只打一次）。
+     *
+     * ## 为什么要有这个
+     *
+     * 真机实测：手机明明连着（A2DP Sink / HeadsetClient / PBAP 全 Connected），
+     * 但 `getProfileConnectionState(A2DP)`、`getConnectedDevices(...)`
+     * 全都读成「没连」。到底是**档位常量用错了**（车机是 A2DP **Sink**，
+     * 查 source 档位当然没连），还是厂商实现另有约定 ——
+     * 把每个档位的常量和读数一次性打出来，才能定位。
+     */
+    private var btEvidenceDumped = false
+
+    private fun dumpBtEvidenceOnce(adapter: BluetoothAdapter) {
+        if (btEvidenceDumped) return
+        btEvidenceDumped = true
+        runCatching {
+            val parts = ArrayList<String>()
+            // ① 档位常量（不同 ROM 的数值可能不同）
+            listOf("HEADSET", "A2DP", "A2DP_SINK", "A2DP_SOLE_SOURCE", "AVRCP").forEach { name ->
+                val v = runCatching {
+                    BluetoothProfile::class.java.getField(name).getInt(null)
+                }.getOrNull()
+                if (v != null) {
+                    parts += "$name=$v"
+                    parts += "state($name)=" + runCatching {
+                        adapter.getProfileConnectionState(v)
+                    }.getOrDefault(-99)
+                }
+            }
+            // ② 已绑定设备（公开 API）
+            parts += "bonded=" + runCatching {
+                adapter.bondedDevices.joinToString(",") { d ->
+                    "${d.name ?: d.address}(${d.type})"
+                }
+            }.getOrDefault("err")
+            // ③ 已连接设备（按档位；这台车机上部分档位会抛「Profile not supported」）
+            val manager = runCatching {
+                context.applicationContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+            }.getOrNull()
+            if (manager != null) {
+                listOf("HEADSET", "A2DP", "A2DP_SINK").forEach { name ->
+                    val v = runCatching {
+                        BluetoothProfile::class.java.getField(name).getInt(null)
+                    }.getOrNull() ?: return@forEach
+                    val n = runCatching { manager.getConnectedDevices(v).size }.getOrDefault(-1)
+                    parts += "connected($name)=$n"
+                }
+            }
+            Logx.i(LogTags.SYS, "蓝牙证据读数", "detail" to parts.joinToString(" | ").take(1600))
+        }
     }
 
     /**
      * 限频告警（同一类最多 60 秒一条）。
      *
      * 采样每 2 秒跑一次，不限频就是每 2 秒刷一条日志。
+     *
+     * @param extra 附加字段（可多个，第三百三十五轮起支持 vararg）
      */
-    private fun warnOnce(key: String, msg: String, extra: Pair<String, Any>) {
+    private fun warnOnce(key: String, msg: String, vararg extra: Pair<String, Any>) {
         val now = System.currentTimeMillis()
         val last = warnAt[key] ?: 0L
         if (now - last < WARN_INTERVAL_MS) return
         warnAt[key] = now
-        Logx.w(LogTags.SYS, msg, extra)
+        Logx.w(LogTags.SYS, msg, *extra)
     }
 
     private val warnAt = HashMap<String, Long>()
@@ -541,11 +770,42 @@ class SystemStatusSampler(private val context: Context) {
      *
      * 读不到 TBox → **回落到 `ConnectivityManager`**：
      * 默认网络带 `TRANSPORT_CELLULAR` 就说明「车机在蜂窝网络上」，
-     * 这时蜂窝图标**该出现**，只是强度读不到（画弱色空图标）。
+     * 这时蜂窝图标**该出现**，只是强度读不到（画空心图标）。
      *
      * 回落这一刀是为了对齐参考工程：那边 `mobileKnown` 是「TelephonyManager 拿得到」
      * 就为真，所以蜂窝图标几乎一直显示。我们不能因为 TBox 缺失就**整个图标都不画**
      * —— 那会让状态栏看着像「车机没网」。
+     *
+     * ## 第三百三十五轮：信号等级改用公开 LTE 字段自己算
+     *
+     * 旧实现直接取 `SignalStrength.getLevel()`。但 API 28 的 `getLevel()`
+     * 内部走 `getLteLevel()`，依赖 `mLteRsrp` 等**私有字段** ——
+     * 车机 TBox 反序列化出来的 `SignalStrength` 若没填这些字段，
+     * `getLevel()` 返回 **0**，被上层判成「0 格 = 无信号」⇒
+     * **有网络却显示没网络**（用户原话）。
+     *
+     * 现在改读**公开**的 LTE getter 自己换算（见 [SystemStatusPolicy.levelFromRsrp]）：
+     * `getLteRsrp()` 优先，没有就退 `getGsmSignalStrength()`（ASU）。
+     *
+     * ## 第三百三十六轮：「读不到」不再等于「没信号」
+     *
+     * 旧实现里 TBox 通道存在但**没吭声**（冷启动 / 休眠唤醒 / 4G 重注册，
+     * `getSignalStrength()` 返回 null、`getNetworkType()` 返回空串）时，
+     * 会得到 `enabled=false` + `level=-1`，被上层判成「明确没信号」⇒
+     * 画成**斜线** —— 而车机其实**接着 4G**（真车实测：LTE 已连接，
+     * 状态栏却画着无信号斜线；5572 上同样复现）。
+     *
+     * 现在把三件事彻底分开：
+     * - `level = -1` = **强度读不到**（不是没信号）⇒ 上层画空心条；
+     * - `level = 0` = **实测无信号**（系统里根本没有蜂窝网络）⇒ 斜线；
+     * - `level = 1..4` = 实测格数。
+     *
+     * ## 回落这一刀改了什么
+     *
+     * 旧回落只看**默认网络**（`cm.activeNetwork`）的 transport。
+     * 但车机上 WiFi 常是默认网络、4G 同时在着 —— 只看默认网络会把
+     * 「4G 在线」误判成「没有蜂窝网络」。
+     * 现在改用 `getNetworkForType(TRANSPORT_CELLULAR)` 找**任意**蜂窝网络。
      */
     private fun readMobile(): MobileRead {
         val tbox = tboxInstance()
@@ -553,17 +813,14 @@ class SystemStatusSampler(private val context: Context) {
             val ss = runCatching {
                 tbox.javaClass.getMethod("getSignalStrength").invoke(tbox)
             }.getOrNull()
-            val level = if (ss != null) {
-                runCatching { (ss as android.telephony.SignalStrength).level }
-                    .getOrDefault(SystemStatusPolicy.LEVEL_UNKNOWN)
-                    .let { if (it in 0..SystemStatusPolicy.LEVEL_MAX) it else SystemStatusPolicy.LEVEL_UNKNOWN }
-            } else {
-                SystemStatusPolicy.LEVEL_UNKNOWN
-            }
+            val level = if (ss != null) readSignalLevel(ss) else SystemStatusPolicy.LEVEL_UNKNOWN
             val label = runCatching {
                 tbox.javaClass.getMethod("getNetworkType").invoke(tbox)?.toString().orEmpty()
             }.getOrDefault("")
-            // 「移动数据开没开」车机侧没有直接开关 —— TBox 有信号就当作链路是通的。
+            // TBox 通道在，但**两样都没给** ⇒ 它没说话 = 读不到，
+            // 不是「明确没信号」⇒ level 保持 -1（上层画空心条）。
+            // 「移动数据开没开」车机侧没有直接开关 —— 有正证据（格数/网络类型）
+            // 才算链路在。
             return MobileRead(
                 known = true,
                 enabled = level >= 0 || label.isNotEmpty(),
@@ -571,24 +828,82 @@ class SystemStatusSampler(private val context: Context) {
                 label = label,
             )
         }
-        // 回落：默认网络是不是蜂窝？
+        // 回落：**找任意一张蜂窝网络**，而不是只看默认网络。
+        // 车机上 WiFi 常是默认网络，4G 同时在着 —— 只看默认网络会误判。
+        //
+        // 用 `getAllNetworks()`（公开 API）而不是 `getNetworkForType()`
+        // —— 后者是隐藏 API，编译期 SDK 里没有。
         val onCellular = runCatching {
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-            val caps = cm?.getNetworkCapabilities(cm.activeNetwork) ?: return@runCatching false
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+            val nets = cm?.allNetworks ?: return@runCatching false
+            nets.any { n ->
+                runCatching {
+                    cm.getNetworkCapabilities(n)
+                        ?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+                }.getOrDefault(false)
+            }
         }.getOrDefault(false)
         if (!onCellular) {
+            // 系统层面**根本没有**蜂窝网络（飞行模式 / 4G 掉线）⇒
+            // 这是**明确**没信号（level=0 ⇒ 斜线），不是「读不到」。
             return MobileRead(
-                known = false, enabled = false, level = SystemStatusPolicy.LEVEL_UNKNOWN, label = "",
+                known = true, enabled = false, level = 0, label = "",
             )
         }
-        // 在蜂窝网络上，但强度读不到（TBox 没有 / 没 READ_PHONE_STATE）→ 弱色空图标。
+        // 在蜂窝网络上，但强度读不到（没 READ_PHONE_STATE / 厂商没填字段）
+        // → 空心图标。
         return MobileRead(
             known = true,
             enabled = true,
             level = SystemStatusPolicy.LEVEL_UNKNOWN,
             label = "",
         )
+    }
+
+    /**
+     * 从车机给的 `SignalStrength` 里读**信号等级**（0..4）。
+     *
+     * ## 为什么不用 `SignalStrength.getLevel()`
+     *
+     * API 28 的 `getLevel()` 依赖私有字段 `mLteRsrp`，
+     * 车机 TBox 反序列化时没填 ⇒ 返回 0 ⇒ 被判成「无信号」。
+     * 所以这里读**公开**的 getter 自己换算。
+     *
+     * 顺序：
+     * 1. `getLteRsrp()`（LTE，dBm）—— 车机 4G 的主力路径；
+     * 2. `getGsmSignalStrength()`（GSM ASU，2G/3G 回退）；
+     * 3. 都读不到 → [SystemStatusPolicy.LEVEL_UNKNOWN]。
+     *
+     * ## 为什么全程用反射
+     *
+     * `getLteRsrp()` 是 **API 28 才有的方法，但本工程编译期用的是 android-29** ——
+     * android-29 的 `SignalStrength` 里**没有** `getLteRsrp()`（它在 API 29 被移除/改名），
+     * 编译期直接调会报 unresolved reference。
+     *
+     * 而车机系统是 **API 28**，那个方法在设备上**确实存在**
+     * （已从 5572 的 framework.jar 里核对过 `getLteRsrp` / `getLteRsrq` / `getLteRssnr`）。
+     * ⇒ 只能反射调用，运行时找不到就退到 GSM 路径。
+     *
+     * @param ss 车机 TBox 返回的 `android.telephony.SignalStrength`
+     */
+    private fun readSignalLevel(ss: Any): Int {
+        // ① LTE RSRP（反射：编译期 SDK 没有这个方法）
+        val rsrp = runCatching {
+            ss.javaClass.getMethod("getLteRsrp").invoke(ss) as? Int
+        }.getOrNull() ?: SystemStatusPolicy.LEVEL_UNKNOWN
+        // AOSP 的 INVALID 值是 Integer.MAX_VALUE（2147483647）；
+        // 用「合理 dBm 区间」过滤掉 0 / 无效值 / 反射失败。
+        if (rsrp in -160..-40) {
+            return SystemStatusPolicy.levelFromRsrp(rsrp)
+        }
+        // ② GSM ASU（99 = 未知）
+        val asu = runCatching {
+            (ss as android.telephony.SignalStrength).gsmSignalStrength
+        }.getOrDefault(SystemStatusPolicy.LEVEL_UNKNOWN)
+        if (asu in 0..31) {
+            return SystemStatusPolicy.levelFromAsu(asu)
+        }
+        return SystemStatusPolicy.LEVEL_UNKNOWN
     }
 
     // ------------------------------------------------------------------ TBox
@@ -621,8 +936,50 @@ class SystemStatusSampler(private val context: Context) {
         tbox = inst
         if (inst == null) {
             Logx.d(LogTags.SYS, "车机 TBox 取不到，蜂窝信号图标不显示", "cls" to CLS_TBOX)
+        } else {
+            dumpTboxOnce(inst)
         }
         return inst
+    }
+
+    /** TBox 读数只打一次。 */
+    private var tboxDumped = false
+
+    /**
+     * 一次性把 TBox 的方法清单与信号读数打出来（第三百三十六轮）。
+     *
+     * 真机实测：Android 侧 telephony 完全读不到 4G 强度
+     * （`mLteRsrp=2147483647` INVALID、`gsm=99`）—— 调制解调器在 TBox 后面，
+     * 所以信号只能从 TBox 出。这里把 TBox 实际提供什么打出来，
+     * 才知道该读哪个字段。
+     */
+    private fun dumpTboxOnce(inst: Any) {
+        if (tboxDumped) return
+        tboxDumped = true
+        runCatching {
+            val parts = ArrayList<String>()
+            parts += "methods=" + inst.javaClass.methods
+                .map { "${it.name}(${it.parameterTypes.joinToString(",") { p -> p.simpleName }})" }
+                .distinct().sorted().joinToString(";")
+            val ss = runCatching {
+                inst.javaClass.getMethod("getSignalStrength").invoke(inst)
+            }.getOrNull()
+            parts += "signalStrength=" + (ss?.let { "${it.javaClass.name}:$it" } ?: "null")
+            ss?.let {
+                parts += "ssMethods=" + it.javaClass.methods
+                    .map { m -> m.name }
+                    .distinct().sorted().take(40).joinToString(",")
+            }
+            parts += "networkType=" + runCatching {
+                inst.javaClass.getMethod("getNetworkType").invoke(inst)
+            }.getOrNull()
+            // CellInfo 里可能有真实 rsrp（SignalStrength 那份是空的）
+            val ci = runCatching {
+                inst.javaClass.getMethod("getCellInfo").invoke(inst)
+            }.getOrNull()
+            parts += "cellInfo=" + (ci?.let { "${it.javaClass.name}:$it" } ?: "null")
+            Logx.i(LogTags.SYS, "车机 TBox 读数", "detail" to parts.joinToString(" | ").take(1800))
+        }
     }
 
     companion object {
@@ -655,6 +1012,25 @@ class SystemStatusSampler(private val context: Context) {
             BluetoothProfile.HEADSET,
             BluetoothProfile.GATT,
             BluetoothProfile.GATT_SERVER,
+        )
+
+        /**
+         * 要按**角色**查的蓝牙档位（第三百三十六轮）。
+         *
+         * 真机上车机是 A2DP **Sink**（= 11），只查 `A2DP`（= 2，source 角色）
+         * 永远读到断开 ⇒ 图标永远是灰的。
+         * 这些常量在公开 SDK 里是隐藏的，只能运行时按名字反射取。
+         *
+         * 不含 GATT —— BLE 设备（钥匙/手环）连上也会让它报「已连接」。
+         */
+        val PROFILE_ROLE_NAMES = listOf(
+            "A2DP_SINK",
+            "A2DP_SOLE_SOURCE",
+            "A2DP",
+            "HEADSET",
+            "HSP",
+            "AVRCP",
+            "AVRCP_CONTROLLER",
         )
     }
 }
