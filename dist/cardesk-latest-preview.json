@@ -1,16 +1,16 @@
 {
   "schema": 1,
   "channel": "preview",
-  "version": "2.0.23-preview",
-  "versionCode": 4384,
-  "tag": "v2.0.23-preview",
-  "name": "CarDesk 4384 / 2.0.23-preview（开发版）",
-  "notes": "Cardesk 交流反馈群：170220182\n\n状态栏三个图标修复（本轮实测真车确认）：\n\n1. 蜂窝信号不再「有网络却显示没网络」\n   · 改用公开的 LTE 字段自己换算格数，不再依赖读不到私有字段的 getLevel()\n   · 强度读不到时画空心条（正常墨色），不再画成灰色斜线\n   · 车机 WiFi 与 4G 同时在线时，蜂窝图标也能正确显示\n\n2. 热点图标改成苹果双环样式，并显示当前已连接设备数\n   · 之前热点回调注册必失败（回调代理的 hashCode 返回 null 触发 NPE），设备数读不到\n   · 现在回调注册正常，角标显示已连接台数\n\n3. 蓝牙连接状态显示正确\n   · 车机是 A2DP Sink 角色，之前查的是 source 档位，永远读成「未连接」\n   · 改为按车机实际角色读取，手机连上时图标点亮",
-  "publishedAt": "2026-12-05T11:41:30Z",
+  "version": "2.0.24-preview",
+  "versionCode": 4385,
+  "tag": "v2.0.24-preview",
+  "name": "CarDesk 4385 / 2.0.24-preview（开发版）",
+  "notes": "Cardesk 交流反馈群：170220182\n\n状态栏右侧图标与文字整体放大（×1.2）：\n\n· 连接图标（蓝牙 / 热点 / WiFi / 蜂窝）、油量图标、天气图标、定位针全部变大\n· 时钟、油量百分比、城市名、温度四档文字同步放大\n· 各项间距一起放大，避免大图标挤在一起\n· 热点角标（已连接设备数）随图标同步放大\n· 左侧齿轮方块、驾驶模式胶囊与正中翻页点保持原样\n\n另：上一版（4384）修复了状态栏蜂窝信号、热点图标与设备数、蓝牙连接状态三处问题。",
+  "publishedAt": "2026-12-05T11:58:49Z",
   "apk": {
-    "name": "CarDesk-platform-ecarx-cardesk-4384-preview.apk",
-    "url": "cardesk/preview/CarDesk-platform-ecarx-cardesk-4384-preview.apk",
+    "name": "CarDesk-platform-ecarx-cardesk-4385-preview.apk",
+    "url": "cardesk/preview/CarDesk-platform-ecarx-cardesk-4385-preview.apk",
     "size": 1535857,
-    "sha256": "670b9809bdf54793c88abb91cdd7f56454713fae8b54b281d639e17fb28e628e"
+    "sha256": "c762aa54c4f6f9bfbd613a7e2b722100be12eff60e545c82979406ac1fb01a57"
   }
 }
