@@ -303,12 +303,12 @@ class StatusBarLocationWeatherTest {
         assertEquals(46f, com.cardesk.launcher.ui.shell.ShellStatusBar.CHIP_H, 0.01f)
         assertTrue("驾驶模式胶囊应该画在 x=89 之后", content(bmp, 90, 6, 320, 50) > 0)
 
-        // 时钟字号 24（第三百零二轮定稿）：墨迹行数按字号放大
-        assertEquals(24f, com.cardesk.launcher.ui.shell.ShellStatusBar.CLOCK_TEXT_SIZE, 0.01f)
+        // 时钟字号 29（第三百三十七轮：24 → 29）：墨迹行数按字号放大
+        assertEquals(29f, com.cardesk.launcher.ui.shell.ShellStatusBar.CLOCK_TEXT_SIZE, 0.01f)
         val clockRows = (0 until 80).count { y -> (1805..1885).any { contentAt(bmp, it, y) } }
-        assertTrue("时钟字号 24px 的墨迹行数应该在 16~22 之间，实际 $clockRows", clockRows in 16..22)
+        assertTrue("时钟字号 29px 的墨迹行数应该在 20~27 之间，实际 $clockRows", clockRows in 20..27)
 
-        // 连接图标 18 → 25
-        assertEquals(25f, com.cardesk.launcher.ui.shell.ShellStatusBar.ICON, 0.01f)
+        // 连接图标 25 → 30（第三百三十七轮）
+        assertEquals(30f, com.cardesk.launcher.ui.shell.ShellStatusBar.ICON, 0.01f)
     }
 }
