@@ -73,6 +73,36 @@ object LyricBlockLayout {
         FloatArray(anchors.size) { anchors[it].baselineY }
 
     /**
+     * 位置调整：**锚定布局**的锚点整体平移（设计 px）。
+     *
+     * 第138轮：用户在设置里能调歌词的**水平 / 垂直位置**。
+     * KTV 式两行的位置是**定死**的（见 [LyricAnchor]），
+     * 所以这里把两个锚点一起平移 —— 两行保持原来的错落关系，整块挪到别处。
+     *
+     * @param dx 水平偏移（往右为正）
+     * @param dy 垂直偏移（往下为正）
+     */
+    fun shiftAnchors(
+        anchors: Array<LyricAnchor>,
+        dx: Float,
+        dy: Float,
+    ): Array<LyricAnchor> = Array(anchors.size) { i ->
+        val a = anchors[i]
+        LyricAnchor(leftX = a.leftX + dx, baselineY = a.baselineY + dy)
+    }
+
+    /**
+     * 位置调整：**居中块**的目标中心（设计 px）。
+     *
+     * 三行布局的整块是**居中**的（[centerShift]），所以位置调整就是
+     * 把「块中心」从 [centerY] 挪到 [centerY] + [dy] ——
+     * 整块跟着挪，字号、行距、块内相对位置全都不变。
+     *
+     * @param dy 垂直偏移（往下为正）
+     */
+    fun shiftedCenter(centerY: Float, dy: Float): Float = centerY + dy
+
+    /**
      * 一行歌词能占多宽（设计 px）。
      *
      * - **居中布局**（三行）：固定 [maxWidth] ——

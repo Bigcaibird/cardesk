@@ -252,6 +252,77 @@ class LyricsPreviewRenderTest {
     }
 
     /** 起一个 Activity，量好尺寸，拿回场景页。 */
+    // ------------------------------------------------------------------ 位置调整（第138轮）
+
+    /**
+     * **垂直偏移**把整块歌词往下挪。
+     *
+     * 三行布局是「整块居中」，所以偏移 = 块中心往下挪 ——
+     * 三行的行带都要跟着下移同样的距离，行距不变。
+     */
+    @Test
+    fun `位置调整_垂直偏移把整块歌词往下挪`() {
+        val (decor, scenePage) = launch(LyricLayout.THREE)
+        val base = shot(decor)
+
+        scenePage.setLyricWindow(lines, 2)
+        scenePage.setLyricWipeImmediate(0.42f)
+        shadowOf(Looper.getMainLooper()).idle()
+        decor.invalidate()
+        val at0 = shot(decor)
+
+        scenePage.lyricOffsetY = 80f
+        shadowOf(Looper.getMainLooper()).idle()
+        decor.invalidate()
+        val moved = shot(decor)
+        // 效果图（人工核对用）：偏移前后各存一张。
+        File("../preview").apply { mkdirs() }
+        FileOutputStream(File("../preview/y33-lyrics-offset-y80.png")).use {
+            moved.compress(Bitmap.CompressFormat.PNG, 100, it)
+        }
+
+        // 扫描窗口跟既有用例一致（止于 y=764 = 底部卡片区上沿），
+        // 否则卡片区里的动效会被算成歌词行带。
+        val bands0 = diffBands(base, at0, 300, 1440, 200, 764)
+        val bands1 = diffBands(base, moved, 300, 1440, 200, 764)
+        assertEquals("原位应该正好 3 行", 3, bands0.size)
+        assertEquals("下移之后应该还是 3 行", 3, bands1.size)
+        for (i in 0 until 3) {
+            val d = bands1[i].first - bands0[i].first
+            assertTrue("第 $i 行应该整体下移约 80px，实际 $d", abs(d - 80) <= 4)
+        }
+    }
+
+    /**
+     * **水平偏移**把整块歌词往右挪（KTV 锚定布局）。
+     *
+     * KTV 两行是**左对齐**的，当前句从 x=200 起排 ——
+     * 偏移 100 之后，最左墨迹就该落在 x≈300。
+     */
+    @Test
+    fun `位置调整_水平偏移把整块歌词往右挪`() {
+        val (decor, scenePage) = launch(LyricLayout.KTV)
+        val base = shot(decor)
+
+        scenePage.setLyricWindow(lines, 2)
+        scenePage.setLyricWipeImmediate(0.42f)
+        shadowOf(Looper.getMainLooper()).idle()
+        decor.invalidate()
+        val at0 = shot(decor)
+
+        scenePage.lyricOffsetX = 100f
+        shadowOf(Looper.getMainLooper()).idle()
+        decor.invalidate()
+        val moved = shot(decor)
+
+        val bands0 = diffBands(base, at0, 0, 1453, 200, 764)
+        val bands1 = diffBands(base, moved, 0, 1453, 200, 764)
+        assertEquals("KTV 布局应该正好 2 行", 2, bands0.size)
+        val l0 = leftInkX(base, at0, bands0[0], 0, 1453)
+        val l1 = leftInkX(base, moved, bands1[0], 0, 1453)
+        assertTrue("当前句应该整体右移约 100px，实际 ${l1 - l0}", abs((l1 - l0) - 100) <= 4)
+    }
+
     private fun launch(layout: LyricLayout): Pair<View, ScenePage> {
         val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
         shadowOf(Looper.getMainLooper()).idle()

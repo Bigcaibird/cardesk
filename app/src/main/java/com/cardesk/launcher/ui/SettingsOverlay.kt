@@ -806,6 +806,22 @@ class SettingsOverlay(
         if (selectedKey == "carinfo") select("carinfo")
     }
 
+    /**
+     * 重建「歌词」页（第138轮）。
+     *
+     * 「位置复位」把偏移清零之后，**滑杆的读数与滑块位置得跟着回到 0** ——
+     * 滑杆只在用户自己拖的时候刷新读数，光改偏好它是不知道的。
+     * 跟 [refreshCarInfoPage] 同一个套路：在本页控件里重建本页。
+     *
+     * ⚠️ 页面 key 有三个（导航树里是 `lyric`，深链还有 `desktoplyric` /
+     * `clusterlyric`），三者都渲染 [pageLyric]，所以都要认。
+     */
+    fun refreshLyricPage() {
+        if (selectedKey == "lyric" || selectedKey == "desktoplyric" || selectedKey == "clusterlyric") {
+            select(selectedKey)
+        }
+    }
+
     private fun select(key: String) {
         selectedKey = key
         for ((k, row) in navRows) {
@@ -4773,6 +4789,51 @@ class SettingsOverlay(
                     logSettingDebug("scene_lyric_line_gap_pct", "首页中央歌词行间距", from, v)
                     preview?.lineGapScale = v / 100f
                     onSceneLyricChanged?.invoke()
+                }
+                // 第138轮：位置调整（水平 / 垂直偏移，设计 px）。
+                //
+                // 为什么用**设计像素**而不是百分比：歌词的位置是「相对整块留白」的，
+                // 用户想挪的是「往左 60 个像素」这种绝对量；而且整层会按
+                // `Design.scaleFor` 等比缩放，设计像素在不同分辨率上比例一致。
+                sliderRow(
+                    "水平位置",
+                    prefs.sceneLyricOffsetX,
+                    -300,
+                    300,
+                    "px",
+                    step = 10,
+                    format = { v -> if (v > 0) "右 $v" else if (v < 0) "左 ${-v}" else "居中" },
+                ) { v ->
+                    val from = prefs.sceneLyricOffsetX
+                    prefs.sceneLyricOffsetX = v
+                    logSettingDebug("scene_lyric_offset_x", "首页中央歌词水平位置", from, v)
+                    onSceneLyricChanged?.invoke()
+                }
+                sliderRow(
+                    "垂直位置",
+                    prefs.sceneLyricOffsetY,
+                    -300,
+                    300,
+                    "px",
+                    step = 10,
+                    format = { v -> if (v > 0) "下 $v" else if (v < 0) "上 ${-v}" else "原位" },
+                ) { v ->
+                    val from = prefs.sceneLyricOffsetY
+                    prefs.sceneLyricOffsetY = v
+                    logSettingDebug("scene_lyric_offset_y", "首页中央歌词垂直位置", from, v)
+                    onSceneLyricChanged?.invoke()
+                }
+                // 复位：滑杆拖久了容易跑偏，给一个一键回到设计原位的出口。
+                chipRow("位置复位", listOf("回到原位"), 0) { _ ->
+                    val fromX = prefs.sceneLyricOffsetX
+                    val fromY = prefs.sceneLyricOffsetY
+                    prefs.sceneLyricOffsetX = 0
+                    prefs.sceneLyricOffsetY = 0
+                    logSettingDebug("scene_lyric_offset_x", "首页中央歌词水平位置", fromX, 0)
+                    logSettingDebug("scene_lyric_offset_y", "首页中央歌词垂直位置", fromY, 0)
+                    onSceneLyricChanged?.invoke()
+                    // 第138轮：重建本页，让两个滑杆的读数与滑块回到 0。
+                    refreshLyricPage()
                 }
                 positionNoteView = note(
                     layoutOptions.firstOrNull { it.key == prefs.sceneLyricLayout }?.positionHint ?: "",

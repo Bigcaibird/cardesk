@@ -983,6 +983,28 @@ class Prefs(context: Context) {
         set(value) = setStringValue("scene_lyric_layout", value)
 
     /**
+     * 首页中央大字歌词的**水平偏移**（`scene_lyric_offset_x`，默认 0，范围 -300..300）。
+     *
+     * 第138轮：位置调整。存的是**设计坐标**里的像素（1920×1080 的那套），
+     * 不是实际屏幕像素 —— 整层内容会按 [com.cardesk.launcher.core.Design.scaleFor]
+     * 等比缩放，所以不同分辨率上车机上的实际位移是一样的比例。
+     *
+     * 往右为正。0 = 不偏移（保持设计原位）。
+     */
+    var sceneLyricOffsetX: Int
+        get() = intValue("scene_lyric_offset_x", 0).coerceIn(-300, 300)
+        set(value) = setIntValue("scene_lyric_offset_x", value.coerceIn(-300, 300))
+
+    /**
+     * 首页中央大字歌词的**垂直偏移**（`scene_lyric_offset_y`，默认 0，范围 -300..300）。
+     *
+     * 第138轮：位置调整。往下为正。0 = 不偏移（保持设计原位）。
+     */
+    var sceneLyricOffsetY: Int
+        get() = intValue("scene_lyric_offset_y", 0).coerceIn(-300, 300)
+        set(value) = setIntValue("scene_lyric_offset_y", value.coerceIn(-300, 300))
+
+    /**
      * 桌面紧凑模式主歌词字号（`desk_desk_compact_main_sp`，范围 14..64）。
      */
     var deskCompactMainSp: Int
