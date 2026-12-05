@@ -591,6 +591,35 @@ class ScenePage(context: Context) : View(context) {
         }
 
     /**
+     * 首页中央大字歌词的**水平偏移**（设计 px，往右为正）。
+     *
+     * 第138轮：位置调整。用户在设置里拖滑杆就能把整块歌词挪到别处
+     * （比如壁纸上的主体偏在另一边、或者想避开底排卡片）。
+     *
+     * 存的是**设计坐标**（1920×1080）的像素，整层会等比缩放，
+     * 所以不同分辨率上车机上的位移比例一致。
+     */
+    var lyricOffsetX: Float = 0f
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
+
+    /**
+     * 首页中央大字歌词的**垂直偏移**（设计 px，往下为正）。
+     *
+     * 第138轮：位置调整。0 = 保持设计原位（三行布局是块中心 500，
+     * KTV 两行是各自定死的锚点）。
+     */
+    var lyricOffsetY: Float = 0f
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
+
+    /**
      * 一次性刷入歌词窗口（**上一句 / 当前句 / 下一句**）。
      *
      * 第117轮：首页中央改成「三行 / KTV 两行」两种布局，
@@ -1376,14 +1405,23 @@ class ScenePage(context: Context) : View(context) {
         val layout = lyricLayout
         val rows = layout.rows
         val current = layout.currentIndex
-        // 锚定布局（KTV 两行）= 每行一个定死的锚点；居中块布局（三行）= null。
-        val anchors = layout.anchors
         // 行序 = 最上 → 最下；每行是什么由布局的 slots 决定。
         val contents = arrayOf(lyricPrev, lyricCurrent, lyricNext)
         // 当前布局用不到的行不画（KTV 两行不用「上一句」）。
         val used = Array(rows) { contents[layout.slots[it] + 1] }
         if (used.all { it.isEmpty() }) return
-        val cx = Design.W / 2f
+        // 第138轮：位置调整（水平 / 垂直偏移，设计 px）。
+        //
+        // 两种布局都要能挪：
+        // - **居中块**（三行）：整块平移 —— 目标中心 + dy、居中 x + dx；
+        // - **锚定**（KTV 两行）：锚点本身定死，所以先把锚点整体平移，
+        //   再按平移后的锚点排版（两行之间的错落关系保持不变）。
+        val dx = lyricOffsetX
+        val dy = lyricOffsetY
+        val anchors = layout.anchors?.let {
+            com.cardesk.launcher.core.media.LyricBlockLayout.shiftAnchors(it, dx, dy)
+        }
+        val cx = Design.W / 2f + dx
         text.textAlign = Paint.Align.CENTER
 
         // 擦除动画：只要这块在画就推进（当前句为空时推进也无害）。
@@ -1445,7 +1483,8 @@ class ScenePage(context: Context) : View(context) {
                 asc,
                 desc,
                 b,
-                LYRIC_BLOCK_CENTER_Y,
+                // 第138轮：块中心按用户的垂直偏移挪（整块平移，块内相对位置不变）。
+                com.cardesk.launcher.core.media.LyricBlockLayout.shiftedCenter(LYRIC_BLOCK_CENTER_Y, dy),
                 rows,
             )
             for (i in 0 until rows) b[i] += shift

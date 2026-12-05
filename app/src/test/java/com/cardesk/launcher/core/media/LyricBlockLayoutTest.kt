@@ -168,6 +168,53 @@ class LyricBlockLayoutTest {
         )
     }
 
+    // ------------------------------------------------------------------ 位置调整（第138轮）
+
+    @Test
+    fun `位置调整_锚定布局的锚点整体平移`() {
+        val anchors = arrayOf(
+            LyricAnchor(200f, 552f),
+            LyricAnchor(776f, 656f),
+        )
+        val moved = LyricBlockLayout.shiftAnchors(anchors, dx = -40f, dy = 30f)
+        assertEquals(160f, moved[0].leftX, 0.001f)
+        assertEquals(582f, moved[0].baselineY, 0.001f)
+        assertEquals(736f, moved[1].leftX, 0.001f)
+        assertEquals(686f, moved[1].baselineY, 0.001f)
+    }
+
+    @Test
+    fun `位置调整_平移后两行的错落关系不变`() {
+        val anchors = arrayOf(
+            LyricAnchor(200f, 552f),
+            LyricAnchor(776f, 656f),
+        )
+        val moved = LyricBlockLayout.shiftAnchors(anchors, dx = 25f, dy = -15f)
+        // 两行之间的 x 差与 y 差都必须原样保持（挪的是整块，不是重新排版）。
+        assertEquals(anchors[1].leftX - anchors[0].leftX, moved[1].leftX - moved[0].leftX, 0.001f)
+        assertEquals(anchors[1].baselineY - anchors[0].baselineY, moved[1].baselineY - moved[0].baselineY, 0.001f)
+    }
+
+    @Test
+    fun `位置调整_居中块的目标中心跟着挪`() {
+        assertEquals(500f, LyricBlockLayout.shiftedCenter(500f, 0f), 0.001f)
+        assertEquals(560f, LyricBlockLayout.shiftedCenter(500f, 60f), 0.001f)
+        assertEquals(440f, LyricBlockLayout.shiftedCenter(500f, -60f), 0.001f)
+    }
+
+    @Test
+    fun `位置调整_居中块平移后整块下移且行距不变`() {
+        val (asc, desc) = metrics3()
+        val gap = 18f
+        val base = LyricBlockLayout.baselines(asc, desc, gap, 3, 1)
+        val shift0 = LyricBlockLayout.centerShift(asc, desc, base, 500f, 3)
+        val shift1 = LyricBlockLayout.centerShift(asc, desc, base, LyricBlockLayout.shiftedCenter(500f, 40f), 3)
+        // 整块往下平移 40 ⇒ 每行的基线都 +40，行间距（相邻基线差）不变。
+        assertEquals(40f, shift1 - shift0, 0.001f)
+        val moved = FloatArray(3) { base[it] + shift1 }
+        assertEquals(moved[1] - moved[0], base[1] + shift0 - (base[0] + shift0), 0.001f)
+    }
+
     @Test
     fun `锚定布局的一行到安全线为止`() {
         // 下一句从 x=776 起排，右边界安全线是车况卡左沿 1488，留 24 的余量。
