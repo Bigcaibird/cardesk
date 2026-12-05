@@ -1,16 +1,16 @@
 {
   "schema": 1,
   "channel": "preview",
-  "version": "2.0.24-preview",
-  "versionCode": 4385,
-  "tag": "v2.0.24-preview",
-  "name": "CarDesk 4385 / 2.0.24-preview（开发版）",
-  "notes": "Cardesk 交流反馈群：170220182\n\n状态栏右侧图标与文字整体放大（×1.2）：\n\n· 连接图标（蓝牙 / 热点 / WiFi / 蜂窝）、油量图标、天气图标、定位针全部变大\n· 时钟、油量百分比、城市名、温度四档文字同步放大\n· 各项间距一起放大，避免大图标挤在一起\n· 热点角标（已连接设备数）随图标同步放大\n· 左侧齿轮方块、驾驶模式胶囊与正中翻页点保持原样\n\n另：上一版（4384）修复了状态栏蜂窝信号、热点图标与设备数、蓝牙连接状态三处问题。",
-  "publishedAt": "2026-12-05T11:58:49Z",
+  "version": "2.0.25-preview",
+  "versionCode": 4386,
+  "tag": "v2.0.25-preview",
+  "name": "CarDesk 4386 / 2.0.25-preview（开发版）",
+  "notes": "Cardesk 交流反馈群：170220182\n\n首页大字歌词可以自己调位置了：\n\n· 设置 → 歌词页新增「水平位置」「垂直位置」两条滑杆（左右上下各 300px，步进 10）\n· 拖动即时生效，不用重启桌面\n· 新增「位置复位」按钮，一键回到原来的位置\n· 居中三行和 KTV 两行两种布局都能挪，挪的是整块，块内排版不变\n· 位置按设计分辨率记录，换不同分辨率的车机比例一致",
+  "publishedAt": "2026-12-05T12:44:04Z",
   "apk": {
-    "name": "CarDesk-platform-ecarx-cardesk-4385-preview.apk",
-    "url": "cardesk/preview/CarDesk-platform-ecarx-cardesk-4385-preview.apk",
-    "size": 1535857,
-    "sha256": "c762aa54c4f6f9bfbd613a7e2b722100be12eff60e545c82979406ac1fb01a57"
+    "name": "CarDesk-platform-ecarx-cardesk-4386-preview.apk",
+    "url": "cardesk/preview/CarDesk-platform-ecarx-cardesk-4386-preview.apk",
+    "size": 1536645,
+    "sha256": "42a35a78dba5302c887dbaadff8f9bd9d183b300724aa508f494bd1507410c16"
   }
 }
