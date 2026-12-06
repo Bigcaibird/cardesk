@@ -147,6 +147,7 @@ class UiPolishFixesTest {
         Skin.apply(Palettes.night)
         Glass.clear()
         val dock = DockBarView(ctx).apply {
+            applyOrder(DockOrder.ALL)
             bind(HvacState(ac = false, auto = false))
             measure(
                 View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY),
@@ -157,7 +158,7 @@ class UiPolishFixesTest {
         val bmp = Bitmap.createBitmap(1920, DockBarView.DOCK_HEIGHT, Bitmap.Config.ARGB_8888)
         try {
             dock.draw(Canvas(bmp))
-            val slots = DockOrder.layout(DockOrder.DEFAULT, 1920f)
+            val slots = DockOrder.layout(DockOrder.ALL, 1920f)
             val acSlot = slots.first { it.id == DockOrder.ITEM_AC }
             val autoSlot = slots.first { it.id == DockOrder.ITEM_AUTO }
             // 取按钮胶囊下方避开文字的纯底板像素对比（cy + 18）

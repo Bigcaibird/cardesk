@@ -28,8 +28,12 @@ class DockOrderTest {
     @Test
     fun 默认顺序排布在1920宽下对称贴齐且无重叠() {
         val slots = DockOrder.layout(DockOrder.DEFAULT, 1920f)
-        assertEquals(17, slots.size)
+        assertEquals(13, slots.size)
         assertEquals(DockOrder.ITEM_BACK, slots.first().id)
+        assertFalse(DockOrder.ITEM_AC in DockOrder.DEFAULT)
+        assertFalse(DockOrder.ITEM_AUTO in DockOrder.DEFAULT)
+        assertFalse(DockOrder.ITEM_DEFROST_F in DockOrder.DEFAULT)
+        assertFalse(DockOrder.ITEM_DEFROST_R in DockOrder.DEFAULT)
         assertEquals(28f, slots.first().left, 0.5f)
         assertEquals(1920f - 28f, slots.last().right, 0.5f)
         for (i in 0 until slots.lastIndex) {
@@ -46,10 +50,10 @@ class DockOrderTest {
         assertEquals(17, norm.size)
         assertEquals(DockOrder.ITEM_MEDIA, norm[0])
         assertEquals(DockOrder.ITEM_HOME, norm[1])
-        assertEquals(DockOrder.DEFAULT.toSet(), norm.toSet())
+        assertEquals(DockOrder.ALL.toSet(), norm.toSet())
 
         // 老版本保存的 16 项（不含 back）解析时自动把返回键补在最左侧
-        val legacyCsv = DockOrder.DEFAULT.filter { it != DockOrder.ITEM_BACK }.joinToString(",")
+        val legacyCsv = DockOrder.ALL.filter { it != DockOrder.ITEM_BACK }.joinToString(",")
         val migrated = DockOrder.parse(legacyCsv)
         assertEquals(17, migrated.size)
         assertEquals(DockOrder.ITEM_BACK, migrated.first())
@@ -133,14 +137,14 @@ class DockOrderTest {
 
     @Test
     fun 删除部分按键和控件后剩余项均匀间隔铺满整条Dock且可持久化与重新添加() {
-        var order = DockOrder.DEFAULT
+        var order = DockOrder.ALL
         order = DockOrder.remove(order, DockOrder.ITEM_SPLIT)
         order = DockOrder.remove(order, DockOrder.ITEM_360)
         order = DockOrder.remove(order, DockOrder.ITEM_TEMP_PASS)
         order = DockOrder.remove(order, DockOrder.ITEM_DEFROST_R)
         order = DockOrder.remove(order, DockOrder.ITEM_QUICK1)
 
-        assertEquals(DockOrder.DEFAULT.size - 5, order.size)
+        assertEquals(DockOrder.ALL.size - 5, order.size)
         assertFalse(DockOrder.ITEM_SPLIT in order)
         assertFalse(DockOrder.ITEM_TEMP_PASS in order)
 

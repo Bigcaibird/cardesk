@@ -867,6 +867,7 @@ class MainActivity : Activity() {
         // 用户把应用全屏拉出去时，画中画那边的 task 确实不在我们的
         // VirtualDisplay 上了，那时候自愈会把应用抢回画中画。
         HomeForeground.isForeground = true
+        whenLauncherReady { view -> view.onActivityResumed() }
         // 用户可能刚在系统设置里授了悬浮窗权限（pageDock 引导跳转），
         // 回到桌面时补一次启动；没有开关 / 没授权时 ensureStarted 自己会退。
         ensureGlobalDockStarted()

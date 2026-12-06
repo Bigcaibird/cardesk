@@ -4835,6 +4835,27 @@ class SettingsOverlay(
                     // 第138轮：重建本页，让两个滑杆的读数与滑块回到 0。
                     refreshLyricPage()
                 }
+                // BUG-20261205-01：歌词时间偏移微调，适配不同蓝牙/车机音频通路延迟。
+                sliderRow(
+                    "歌词时间微调",
+                    prefs.lyricTimeOffsetMs,
+                    -3000,
+                    3000,
+                    "ms",
+                    step = 100,
+                    format = { v ->
+                        when {
+                            v > 0 -> "提前 ${v}ms"
+                            v < 0 -> "延后 ${-v}ms"
+                            else -> "原速"
+                        }
+                    },
+                ) { v ->
+                    val from = prefs.lyricTimeOffsetMs
+                    prefs.lyricTimeOffsetMs = v
+                    com.cardesk.launcher.core.media.MusicController.get().setLyricTimeOffsetMs(v)
+                    logSettingDebug("lyric_time_offset_ms", "歌词时间微调", from, v)
+                }
                 positionNoteView = note(
                     layoutOptions.firstOrNull { it.key == prefs.sceneLyricLayout }?.positionHint ?: "",
                 )
@@ -5312,119 +5333,186 @@ class SettingsOverlay(
      * 版式按画板优先（验收口径），测试需要同步改成「按视图树递归找 + 取兄弟的行位置」。
      */
     private fun pageDock() {
-        twoColumns(DOCK_COL_W) { left, right ->
+        // 左右等宽卡片分区：左栏管「底部 Dock 栏」，右栏管「顶部状态栏」，层次清晰且高度均衡。
+        twoColumns(690) { left, right ->
             inColumn(left) { dockLeftColumn() }
             inColumn(right) { dockRightColumn() }
         }
     }
 
-    /**
-     * s11 左栏：挡住原车 Dock / 状态栏的那几个开关。
-     *
-     * 第五十六轮：这里原来只有一个「隐藏原车 Dock」开关，
-     * 而我们把它**同时**用在了「隐藏原车 Dock」和「隐藏桌面自己的 Dock」上 ——
-     * 于是勾上它，消失的是**桌面自己的** Dock（用户反馈「隐藏系统 Dock 栏功能实现错误」）。
-     * 现在拆成三个互不相干的开关。
-     */
-    private fun dockLeftColumn() {
-        section("显示与隐藏")
-        switchRow("隐藏桌面 Dock", prefs.hideHomeDock) {
-            val from = prefs.hideHomeDock
-            prefs.hideHomeDock = it
-            logSetting("home_dock_hidden", "隐藏桌面 Dock", from, it)
-            com.cardesk.launcher.core.dock.GlobalDockService.refreshVisibility()
+    private fun dockCard(topGap: Int = 16, block: () -> Unit) {
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = Ui.round(pal.surfaceSoft, CARD_RADIUS, 1f, Skin.GLASS_STROKE)
+            setPadding(20, 16, 20, 16)
         }
-        switchRow("隐藏原车 Dock", prefs.hideDock, "对所有应用生效") {
-            val from = prefs.hideDock
-            prefs.hideDock = it
-            logSetting("dockbar_hide_dock", "隐藏原车 Dock", from, it)
+        hostCol.addView(card, LinearLayout.LayoutParams(-1, -2).also {
+            it.topMargin = topGap
+        })
+        inColumn(card) { block() }
+    }
+
+    private fun dockCardHeader(title: String, tagText: String? = null) {
+        val header = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
-        switchRow("隐藏原车状态栏", prefs.hideStatus) {
-            val from = prefs.hideStatus
-            prefs.hideStatus = it
-            logSetting("dockbar_hide_status", "隐藏原车状态栏", from, it)
-        }
-        pickerRow("状态栏生效应用", dockAppSummary(prefs.hideStatusApps)) {
-            Logx.event(
-                LogTags.SETTING,
-                "打开状态栏生效应用选择器",
-                "current" to prefs.hideStatusApps.joinToString(","),
+        header.addView(
+            Ui.text(context, title, 18f, pal.text, bold = true),
+            LinearLayout.LayoutParams(-2, -2),
+        )
+        if (!tagText.isNullOrEmpty()) {
+            header.addView(
+                Ui.text(context, tagText, 12f, pal.textDim).apply {
+                    setPadding(10, 2, 10, 2)
+                    background = Ui.round(pal.surfaceStrong, com.cardesk.launcher.core.Shape.PILL)
+                },
+                LinearLayout.LayoutParams(-2, -2).also { it.leftMargin = 10 },
             )
-            onShowStatusApps?.invoke()
+        }
+        hostCol.addView(header, LinearLayout.LayoutParams(-1, -2).also { it.bottomMargin = 8 })
+    }
+
+    /** 左栏：底部 Dock 外观、按钮自定义与原车接管。 */
+    private fun dockLeftColumn() {
+        // ① Dock 外观与按钮（高频调节放最上面）
+        dockCard(topGap = 0) {
+            dockCardHeader("Dock 外观与按钮", "样式 · 圆角 · 顺序")
+            chipRow(
+                "Dock 样式",
+                listOf("经典玻璃", "通透极简"),
+                if (prefs.dockStyle == com.cardesk.launcher.core.Prefs.DOCK_STYLE_MINIMAL) 1 else 0,
+            ) { idx ->
+                val from = prefs.dockStyle
+                val to = if (idx == 1) {
+                    com.cardesk.launcher.core.Prefs.DOCK_STYLE_MINIMAL
+                } else {
+                    com.cardesk.launcher.core.Prefs.DOCK_STYLE_CLASSIC
+                }
+                prefs.dockStyle = to
+                com.cardesk.launcher.ui.shell.DockBarView.refreshAll(context)
+                com.cardesk.launcher.core.dock.GlobalDockService.refreshVisibility()
+                logSetting(com.cardesk.launcher.core.Prefs.KEY_DOCK_STYLE, "Dock 样式", from, to)
+            }
+            sliderRow("Dock 圆角", prefs.dockCornerRadius, 0, 52, " px") {
+                val from = prefs.dockCornerRadius
+                prefs.dockCornerRadius = it
+                com.cardesk.launcher.ui.shell.DockBarView.refreshAll(context)
+                logSettingDebug("dock_corner_radius", "Dock 圆角", from, it)
+            }
+            sliderRow(
+                "Dock 透明度",
+                prefs.dockOpacity,
+                com.cardesk.launcher.core.CardStyle.MIN_OPACITY,
+                com.cardesk.launcher.core.CardStyle.MAX_OPACITY,
+                "%",
+                5,
+            ) { v ->
+                val from = prefs.dockOpacity
+                prefs.dockOpacity = v
+                logSetting("dock_opacity", "Dock 透明度", from, v)
+                onDockStyleChange?.invoke() ?: run {
+                    com.cardesk.launcher.ui.shell.DockBarView.invalidateAll()
+                    com.cardesk.launcher.ui.shell.NavSlotBarView.invalidateAll()
+                }
+            }
+            quickAppsBody()
+            actionButton("调整 Dock 按钮顺序…", full = true) {
+                Logx.event(LogTags.SETTING, "进入 Dock 拖动排序模式")
+                onReorderDock?.invoke()
+            }
+        }
+
+        // ② 全局 Dock 与原车接管
+        dockCard(topGap = 16) {
+            dockCardHeader("全局 Dock 与原车接管", "跨应用显示 · 隐藏原车栏")
+            switchRow("全局 Dock 栏（其他应用也显示）", prefs.globalDockEnabled) {
+                val from = prefs.globalDockEnabled
+                prefs.globalDockEnabled = it
+                logSetting(com.cardesk.launcher.core.Prefs.KEY_GLOBAL_DOCK, "全局 Dock 栏", from, it)
+                if (it) ensureGlobalDockPermission()
+                com.cardesk.launcher.core.dock.GlobalDockService.ensureStarted(context.applicationContext)
+                select("dock")
+            }
+            if (prefs.globalDockEnabled && !runCatching {
+                    com.cardesk.launcher.core.dock.NavInsets.applied(context)
+                }.getOrDefault(false)
+            ) {
+                note("预留区未启用：其它应用底部可能被 Dock 遮挡（平台签名版会自动启用）。")
+            }
+            switchRow("隐藏桌面 Dock", prefs.hideHomeDock) {
+                val from = prefs.hideHomeDock
+                prefs.hideHomeDock = it
+                logSetting("home_dock_hidden", "隐藏桌面 Dock", from, it)
+                com.cardesk.launcher.core.dock.GlobalDockService.refreshVisibility()
+            }
+            switchRow("隐藏原车 Dock", prefs.hideDock, "对所有应用生效") {
+                val from = prefs.hideDock
+                prefs.hideDock = it
+                logSetting("dockbar_hide_dock", "隐藏原车 Dock", from, it)
+            }
+            switchRow("隐藏原车状态栏", prefs.hideStatus) {
+                val from = prefs.hideStatus
+                prefs.hideStatus = it
+                logSetting("dockbar_hide_status", "隐藏原车状态栏", from, it)
+            }
+            pickerRow("状态栏生效应用", dockAppSummary(prefs.hideStatusApps)) {
+                Logx.event(
+                    LogTags.SETTING,
+                    "打开状态栏生效应用选择器",
+                    "current" to prefs.hideStatusApps.joinToString(","),
+                )
+                onShowStatusApps?.invoke()
+            }
         }
     }
 
-    /**
-     * s11 右栏：全局 Dock / Dock 快捷应用 / Dock 外观（圆角）。
-     *
-     * 已移除导航栏样式、槽位编辑/重置，以及与全局 Dock 重复或互斥的历史项
-     * （沉浸系统导航栏、增强导航栏、下移 Dock），整页只保留相互独立、真正在生效的设置。
-     */
+    /** 右栏：顶部状态栏自定义显示项。 */
     private fun dockRightColumn() {
-        section("全局 Dock")
-        switchRow("全局 Dock 栏（其他应用也显示）", prefs.globalDockEnabled) {
-            val from = prefs.globalDockEnabled
-            prefs.globalDockEnabled = it
-            logSetting(com.cardesk.launcher.core.Prefs.KEY_GLOBAL_DOCK, "全局 Dock 栏", from, it)
-            if (it) ensureGlobalDockPermission()
-            // 开关关掉时 ensureStarted 会停服务；服务销毁时把 policy 恢复成
-            // 「普通桌面」状态（否则原车 Dock 和 CarDesk Dock 会同时消失）。
-            com.cardesk.launcher.core.dock.GlobalDockService.ensureStarted(context.applicationContext)
-            // 开关会导致下面的 note 与 policy 分支变化，重画本页。
-            select("dock")
-        }
-        if (prefs.globalDockEnabled && !runCatching {
-                com.cardesk.launcher.core.dock.NavInsets.applied(context)
-            }.getOrDefault(false)
-        ) {
-            note("预留区未启用：其它应用底部可能被 Dock 遮挡（平台签名版会自动启用）。")
-        }
-
-        quickAppsBody()
-
-        section("外观")
-        chipRow(
-            "Dock 样式",
-            listOf("经典玻璃", "通透极简"),
-            if (prefs.dockStyle == com.cardesk.launcher.core.Prefs.DOCK_STYLE_MINIMAL) 1 else 0,
-        ) { idx ->
-            val from = prefs.dockStyle
-            val to = if (idx == 1) {
-                com.cardesk.launcher.core.Prefs.DOCK_STYLE_MINIMAL
-            } else {
-                com.cardesk.launcher.core.Prefs.DOCK_STYLE_CLASSIC
+        dockCard(topGap = 0) {
+            dockCardHeader("顶部状态栏显示项", "按需隐藏重复信息与图标")
+            switchRow("显示时间", prefs.statusShowClock) { on ->
+                val from = prefs.statusShowClock
+                prefs.statusShowClock = on
+                com.cardesk.launcher.ui.shell.ShellStatusBar.refreshAll(context)
+                logSetting("status_show_clock", "状态栏显示时间", from, on)
             }
-            prefs.dockStyle = to
-            com.cardesk.launcher.ui.shell.DockBarView.refreshAll(context)
-            com.cardesk.launcher.core.dock.GlobalDockService.refreshVisibility()
-            logSetting(com.cardesk.launcher.core.Prefs.KEY_DOCK_STYLE, "Dock 样式", from, to)
-        }
-        // Dock 紧贴屏幕底部，圆角只作用在上面两个角；拖动时桌面/全局 Dock 实时重绘。
-        sliderRow("Dock 圆角", prefs.dockCornerRadius, 0, 52, " px") {
-            val from = prefs.dockCornerRadius
-            prefs.dockCornerRadius = it
-            com.cardesk.launcher.ui.shell.DockBarView.refreshAll(context)
-            logSettingDebug("dock_corner_radius", "Dock 圆角", from, it)
-        }
-        sliderRow(
-            "Dock 透明度",
-            prefs.dockOpacity,
-            com.cardesk.launcher.core.CardStyle.MIN_OPACITY,
-            com.cardesk.launcher.core.CardStyle.MAX_OPACITY,
-            "%",
-            5,
-        ) { v ->
-            val from = prefs.dockOpacity
-            prefs.dockOpacity = v
-            logSetting("dock_opacity", "Dock 透明度", from, v)
-            onDockStyleChange?.invoke() ?: run {
-                com.cardesk.launcher.ui.shell.DockBarView.invalidateAll()
-                com.cardesk.launcher.ui.shell.NavSlotBarView.invalidateAll()
+            switchRow("显示天气", prefs.statusShowWeather) { on ->
+                val from = prefs.statusShowWeather
+                prefs.statusShowWeather = on
+                com.cardesk.launcher.ui.shell.ShellStatusBar.refreshAll(context)
+                logSetting("status_show_weather", "状态栏显示天气", from, on)
             }
-        }
-        actionButton("调整 Dock 按钮顺序…", full = true) {
-            Logx.event(LogTags.SETTING, "进入 Dock 拖动排序模式")
-            onReorderDock?.invoke()
+            switchRow("显示位置", prefs.statusShowLocation) { on ->
+                val from = prefs.statusShowLocation
+                prefs.statusShowLocation = on
+                com.cardesk.launcher.ui.shell.ShellStatusBar.refreshAll(context)
+                logSetting("status_show_location", "状态栏显示位置", from, on)
+            }
+            switchRow("显示油量", prefs.statusShowFuel) { on ->
+                val from = prefs.statusShowFuel
+                prefs.statusShowFuel = on
+                com.cardesk.launcher.ui.shell.ShellStatusBar.refreshAll(context)
+                logSetting("status_show_fuel", "状态栏显示油量", from, on)
+            }
+            switchRow("显示蓝牙图标", prefs.statusShowBluetooth) { on ->
+                val from = prefs.statusShowBluetooth
+                prefs.statusShowBluetooth = on
+                com.cardesk.launcher.ui.shell.ShellStatusBar.refreshAll(context)
+                logSetting("status_show_bluetooth", "状态栏显示蓝牙图标", from, on)
+            }
+            switchRow("显示 WiFi / 热点图标", prefs.statusShowWifi) { on ->
+                val from = prefs.statusShowWifi
+                prefs.statusShowWifi = on
+                com.cardesk.launcher.ui.shell.ShellStatusBar.refreshAll(context)
+                logSetting("status_show_wifi", "状态栏显示 WiFi / 热点图标", from, on)
+            }
+            switchRow("显示蜂窝信号图标", prefs.statusShowCellular) { on ->
+                val from = prefs.statusShowCellular
+                prefs.statusShowCellular = on
+                com.cardesk.launcher.ui.shell.ShellStatusBar.refreshAll(context)
+                logSetting("status_show_cellular", "状态栏显示蜂窝信号图标", from, on)
+            }
         }
     }
 

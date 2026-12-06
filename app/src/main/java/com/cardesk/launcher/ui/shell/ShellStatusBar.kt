@@ -203,6 +203,46 @@ class ShellStatusBar(context: Context) : View(context) {
     /** 状态栏的**天气**温度（整数）；null = 没有天气数据（画 `--°`）。 */
     var weatherTemp: Int? = null
 
+    // -------------------------------------------------- 状态栏显示项自定义（REQ-20261203-02）
+
+    var showClock: Boolean = true
+    var showWeather: Boolean = true
+    var showLocation: Boolean = true
+    var showFuel: Boolean = true
+    var showBluetooth: Boolean = true
+    var showWifi: Boolean = true
+    var showCellular: Boolean = true
+
+    /** 从持久化偏好同步状态栏各项显隐；有变化时重绘。 */
+    fun applyVisibility(prefs: com.cardesk.launcher.core.Prefs) {
+        val changed = showClock != prefs.statusShowClock ||
+            showWeather != prefs.statusShowWeather ||
+            showLocation != prefs.statusShowLocation ||
+            showFuel != prefs.statusShowFuel ||
+            showBluetooth != prefs.statusShowBluetooth ||
+            showWifi != prefs.statusShowWifi ||
+            showCellular != prefs.statusShowCellular
+        showClock = prefs.statusShowClock
+        showWeather = prefs.statusShowWeather
+        showLocation = prefs.statusShowLocation
+        showFuel = prefs.statusShowFuel
+        showBluetooth = prefs.statusShowBluetooth
+        showWifi = prefs.statusShowWifi
+        showCellular = prefs.statusShowCellular
+        if (changed) invalidate()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        runCatching { applyVisibility(com.cardesk.launcher.core.Prefs(context)) }
+        live.add(java.lang.ref.WeakReference(this))
+    }
+
+    override fun onDetachedFromWindow() {
+        live.removeAll { it.get() == null || it.get() === this }
+        super.onDetachedFromWindow()
+    }
+
     /**
      * 一次性刷新「位置 + 天气」。
      *
@@ -510,41 +550,44 @@ class ShellStatusBar(context: Context) : View(context) {
         var x = end
 
         // 时间（设计稿里是这一行最重的一块：17px 粗体）
-        clockPaint.textSize = CLOCK_TEXT_SIZE
-        clockPaint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        clockPaint.textAlign = Paint.Align.LEFT
-        clockPaint.color = ink.text
-        val clockW = clockPaint.measureText(clockText)
-        // 第216轮曾在这里给时钟加「描边 + 底衬」（视频壁纸可读性），
-        // **第217轮已按用户反馈全部回退**（「改得有点丑」）。
-        // 第222轮起时钟是**裸文字**，颜色跟着壁纸明暗走，不加任何装饰。
-        canvas.drawText(clockText, x - clockW, cy + CLOCK_TEXT_SIZE / 3f, clockPaint)
-        x -= clockW + CLOCK_GAP
+        if (showClock) {
+            clockPaint.textSize = CLOCK_TEXT_SIZE
+            clockPaint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            clockPaint.textAlign = Paint.Align.LEFT
+            clockPaint.color = ink.text
+            val clockW = clockPaint.measureText(clockText)
+            canvas.drawText(clockText, x - clockW, cy + CLOCK_TEXT_SIZE / 3f, clockPaint)
+            x -= clockW + CLOCK_GAP
+        }
 
         // 油量百分比 + 图标（没有车端数据时显示默认的 `--%`）
-        val pct = if (fuelPercent >= 0) "$fuelPercent%" else FUEL_UNKNOWN
-        fuelPaint.textSize = FUEL_TEXT_SIZE
-        fuelPaint.color = ink.text
-        val pw = fuelPaint.measureText(pct)
-        canvas.drawText(pct, x - pw, cy + FUEL_TEXT_SIZE / 3f, fuelPaint)
-        x -= pw + FUEL_GAP
-        drawIcon(canvas, x - FUEL_ICON, cy - FUEL_ICON / 2f, FUEL_ICON) { drawFuelIcon(it, 0f, 0f) }
-        x -= FUEL_ICON + ICON_GAP
+        if (showFuel) {
+            val pct = if (fuelPercent >= 0) "$fuelPercent%" else FUEL_UNKNOWN
+            fuelPaint.textSize = FUEL_TEXT_SIZE
+            fuelPaint.color = ink.text
+            val pw = fuelPaint.measureText(pct)
+            canvas.drawText(pct, x - pw, cy + FUEL_TEXT_SIZE / 3f, fuelPaint)
+            x -= pw + FUEL_GAP
+            drawIcon(canvas, x - FUEL_ICON, cy - FUEL_ICON / 2f, FUEL_ICON) { drawFuelIcon(it, 0f, 0f) }
+            x -= FUEL_ICON + ICON_GAP
+        }
 
-        // 连接类图标（第138轮）：按真实状态显示。
-        //
-        // 之前这里是**四个固定图标**（蜂窝 / WiFi / 热点 / 蓝牙）无条件画出来，
-        // 看上去永远是「全都连着」—— 这就是「图标显示不太准确」的根源。
-        // 现在由 [SystemStatusPolicy] 决定画哪几个、几格、什么颜色：
-        // 蜂窝**常显**（连了 WiFi 也照样画）；热点与 WiFi 互斥且热点优先
-        // （热点开着就不画 WiFi，未开热点且 WiFi 已连接才画 WiFi）；蓝牙没开就不画。
+        // 连接类图标（第138轮）：按真实状态 + 用户自定义显隐开关绘制。
         for (slot in statusSlots) {
+            val allowed = when (slot.kind) {
+                SystemStatusPolicy.Kind.CELLULAR -> showCellular
+                SystemStatusPolicy.Kind.WIFI, SystemStatusPolicy.Kind.HOTSPOT -> showWifi
+                SystemStatusPolicy.Kind.BLUETOOTH -> showBluetooth
+            }
+            if (!allowed) continue
             drawIcon(canvas, x - ICON, cy - ICON / 2f, ICON) { drawStatusSlot(it, slot) }
             x -= ICON + ICON_GAP
         }
 
-        // 天气 + 位置：第三百轮起是**裸元素**（原来各有一个圆角胶囊底板）
-        x -= drawWeatherAndLocation(canvas, ink, cy, x)
+        // 天气 + 位置：支持各自独立显隐（REQ-20261203-02）
+        if (showLocation || showWeather) {
+            x -= drawWeatherAndLocation(canvas, ink, cy, x)
+        }
     }
 
     /**
@@ -612,38 +655,36 @@ class ShellStatusBar(context: Context) : View(context) {
         val cityText = if (cityW > maxCityW) clipEllipsis(city, maxCityW) else city
         val cityWW = if (cityW > maxCityW) locationPaint.measureText(cityText) else cityW
 
-        val wxW = WX_ICON_W + WX_ICON_GAP + tempW
-        val locW = PIN_W + PIN_GAP + cityWW
-        val total = locW + WEATHER_LOCATION_GAP + wxW
+        val wxW = if (showWeather) WX_ICON_W + WX_ICON_GAP + tempW else 0f
+        val locW = if (showLocation) PIN_W + PIN_GAP + cityWW else 0f
+        val gapW = if (showLocation && showWeather) WEATHER_LOCATION_GAP else 0f
+        val total = locW + gapW + wxW
+        if (total <= 0f) return 0f
         val x = rightX - total
 
         // ① 位置：定位针 + 城市名（裸）
-        //
-        // 第三百零一轮按画板 `Main.png` 调了**段内左右顺序**：画板里是
-        // 「📍 尤奇亚 …… 4°」，即**位置在左、天气在右**；旧代码把天气画在前面
-        // （从右往左排时天气恰好落在右边，看着像城市跟在温度后面），
-        // 与画板相反。
-        drawLocationPin(canvas, x + PIN_W / 2f, cy)
-        canvas.drawText(cityText, x + PIN_W + PIN_GAP, cy + LOCATION_TEXT_SIZE / 3f, locationPaint)
+        if (showLocation) {
+            drawLocationPin(canvas, x + PIN_W / 2f, cy)
+            canvas.drawText(cityText, x + PIN_W + PIN_GAP, cy + LOCATION_TEXT_SIZE / 3f, locationPaint)
+        }
 
         // ② 天气：图标 + 温度（裸）
-        //
-        // 天气图标的图形是按 24×24 视觉框硬编码的（[WeatherGlyphs]），
-        // 这里按 [WX_ICON_SCALE] 等比缩放，描边也一起缩。
-        val wxX = x + locW + WEATHER_LOCATION_GAP
-        val wxCx = wxX + WX_ICON_W / 2f
-        canvas.save()
-        canvas.scale(WX_ICON_SCALE, WX_ICON_SCALE, wxCx, cy)
-        WeatherGlyphs.draw(
-            canvas,
-            wxCx,
-            cy,
-            weatherSky,
-            if (temp != null) ink.text else ink.faint,
-            WX_ICON_STROKE / WX_ICON_SCALE,
-        )
-        canvas.restore()
-        canvas.drawText(tempText, wxX + WX_ICON_W + WX_ICON_GAP, cy + TEMP_TEXT_SIZE / 3f, tempPaint)
+        if (showWeather) {
+            val wxX = x + locW + gapW
+            val wxCx = wxX + WX_ICON_W / 2f
+            canvas.save()
+            canvas.scale(WX_ICON_SCALE, WX_ICON_SCALE, wxCx, cy)
+            WeatherGlyphs.draw(
+                canvas,
+                wxCx,
+                cy,
+                weatherSky,
+                if (temp != null) ink.text else ink.faint,
+                WX_ICON_STROKE / WX_ICON_SCALE,
+            )
+            canvas.restore()
+            canvas.drawText(tempText, wxX + WX_ICON_W + WX_ICON_GAP, cy + TEMP_TEXT_SIZE / 3f, tempPaint)
+        }
 
         return total
     }
@@ -1323,5 +1364,16 @@ class ShellStatusBar(context: Context) : View(context) {
          * 第三百零二轮随整行微调 → 18。
          */
         const val WEATHER_LOCATION_GAP = 21f
+
+        private val live = mutableListOf<java.lang.ref.WeakReference<ShellStatusBar>>()
+
+        /** 立即将最新状态栏显示项偏好同步到所有存活的状态栏实例。 */
+        fun refreshAll(context: Context) {
+            val prefs = com.cardesk.launcher.core.Prefs(context)
+            live.removeAll { it.get() == null }
+            for (ref in live) {
+                ref.get()?.applyVisibility(prefs)
+            }
+        }
     }
 }

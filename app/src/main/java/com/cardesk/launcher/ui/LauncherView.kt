@@ -867,6 +867,14 @@ class LauncherView(context: Context) : FrameLayout(context) {
         }
     }
 
+    /** 宿主 Activity 回到前台（`onResume`）：兜底唤醒记账滞留的画中画承载任务。 */
+    fun onActivityResumed() {
+        if (::navPage.isInitialized) {
+            navPage.pip.onHostResumed()
+            navPage.pipSecondary.onHostResumed()
+        }
+    }
+
     /**
      * 宿主 Activity 离开屏幕（`onStop`）：暂停视频壁纸与所有仅面向桌面可见 UI 的 1Hz 心跳，
      * 避免切入后台后主线程仍持续每秒刷表/轮播/采样状态栏消耗 CPU。

@@ -668,6 +668,48 @@ class Prefs(context: Context) {
             OemDockPolicy.encodePackages(value.ifEmpty { setOf(OemDockPolicy.NO_APPS) }),
         )
 
+    // ------------------------------------------------------------------ 状态栏显示项（REQ-20261203-02）
+
+    /** 状态栏显示时间（默认开；关闭可避免与桌面时钟重复）。 */
+    var statusShowClock: Boolean
+        get() = flag("status_show_clock", true)
+        set(v) = setFlag("status_show_clock", v)
+
+    /** 状态栏显示天气（默认开；关闭可避免与桌面天气卡重复）。 */
+    var statusShowWeather: Boolean
+        get() = flag("status_show_weather", true)
+        set(v) = setFlag("status_show_weather", v)
+
+    /** 状态栏显示位置/城市名（默认开）。 */
+    var statusShowLocation: Boolean
+        get() = flag("status_show_location", true)
+        set(v) = setFlag("status_show_location", v)
+
+    /** 状态栏显示油量百分比与图标（默认开）。 */
+    var statusShowFuel: Boolean
+        get() = flag("status_show_fuel", true)
+        set(v) = setFlag("status_show_fuel", v)
+
+    /** 状态栏显示蓝牙图标（默认开）。 */
+    var statusShowBluetooth: Boolean
+        get() = flag("status_show_bluetooth", true)
+        set(v) = setFlag("status_show_bluetooth", v)
+
+    /** 状态栏显示 WiFi / 热点图标（默认开）。 */
+    var statusShowWifi: Boolean
+        get() = flag("status_show_wifi", true)
+        set(v) = setFlag("status_show_wifi", v)
+
+    /** 状态栏显示蜂窝信号图标（默认开）。 */
+    var statusShowCellular: Boolean
+        get() = flag("status_show_cellular", true)
+        set(v) = setFlag("status_show_cellular", v)
+
+    /** 桌面歌词时间偏移微调（毫秒，默认 0；正值 = 提前显示，负值 = 延后显示，范围 -3000..+3000）。 */
+    var lyricTimeOffsetMs: Int
+        get() = sp.getInt("lyric_time_offset_ms", 0).coerceIn(-3000, 3000)
+        set(v) = sp.edit().putInt("lyric_time_offset_ms", v.coerceIn(-3000, 3000)).apply()
+
     // ------------------------------------------------------------------ 画中画 / 桌面
 
     /** 画中画候选应用。 */

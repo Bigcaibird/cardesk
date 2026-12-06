@@ -5270,7 +5270,7 @@ class ScenePage(context: Context) : View(context) {
                             dragMoved = true
                             Logx.d(LogTags.SCENE, "车况卡拖拽经过位置", "to" to idx)
                         }
-                    } else {
+                    } else if (kotlin.math.abs(x - dragGrabX) > 16f || kotlin.math.abs(y - dragRowAnchorY) > 16f) {
                         applyRowOrder(id, idx)
                         dragMoved = true
                     }
@@ -5317,14 +5317,23 @@ class ScenePage(context: Context) : View(context) {
                 }
                 val id = dragId
                 if (id != null) {
+                    val moved = dragMoved
                     settleCardDrag(id, x, y)
                     Logx.event(
                         LogTags.SCENE,
                         "底部卡片拖拽结束",
                         "card" to id,
+                        "moved" to moved,
                         "layout" to com.cardesk.launcher.core.CardLayout.encode(cardLayout),
                     )
                     invalidate()
+                    // 长按「快捷应用」或「快捷车控」卡片且未拖拽时，直接进入对应的自定义编辑面板。
+                    if (!moved) {
+                        when (id) {
+                            com.cardesk.launcher.core.CardLayout.QUICK -> onConfigureQuickApps?.invoke(-1)
+                            com.cardesk.launcher.core.CardLayout.CLIMATE -> onConfigureQuickControls?.invoke()
+                        }
+                    }
                     performClick()
                     return true
                 }

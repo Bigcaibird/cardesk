@@ -57,8 +57,14 @@ class PipDividerView(context: Context) : View(context) {
      */
     var totalDragWidth: Float = 0f
 
-    /** 手势开始时是否双画模式。 */
+    /** 手势开始时是否双画模式（双画时切换为极细分隔条，把空间让给画面）。 */
     var dualMode: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
 
     /** 手势开始时左右是否互换。 */
     var sidesSwapped: Boolean = false
@@ -172,6 +178,24 @@ class PipDividerView(context: Context) : View(context) {
         if (w <= 0f || h <= 0f) return
 
         val cx = w / 2f
+        if (dualMode) {
+            // REQ-20261204-02：双画中画下改细视觉分隔条（静止 6px 细竖条，按下/拖动高亮 8px），
+            // 触摸热区仍由宿主 TouchDelegate 撑宽，兼顾画面空间与盲操手感。
+            val active = isPressed || dragging
+            val barW = if (active) DUAL_BAR_W_ACTIVE else DUAL_BAR_W
+            val barH = minOf(DUAL_BAR_H, h)
+            val left = cx - barW / 2f
+            val top = (h - barH) / 2f
+            val radius = barW / 2f
+            capsuleFill.color = if (active) {
+                Skin.ACCENT
+            } else {
+                pal.withAlpha(Skin.TEXT, DUAL_BAR_ALPHA)
+            }
+            canvas.drawRoundRect(left, top, left + barW, top + barH, radius, radius, capsuleFill)
+            return
+        }
+
         val capsuleW = minOf(CAPSULE_W, w)
         val capsuleH = minOf(CAPSULE_H, h)
         val capsuleLeft = cx - capsuleW / 2f
@@ -433,6 +457,12 @@ class PipDividerView(context: Context) : View(context) {
 
         /** 胶囊填充透明度（`pal.withAlpha(Skin.TEXT, 0x24)`，与设计稿的浅灰胶囊同档）。 */
         private const val CAPSULE_ALPHA = 0x24
+
+        /** 双画中画极细分隔条宽度（静止 / 按下拖动）。 */
+        private const val DUAL_BAR_W = 6f
+        private const val DUAL_BAR_W_ACTIVE = 8f
+        private const val DUAL_BAR_H = 72f
+        private const val DUAL_BAR_ALPHA = 0x38
 
         /** grip 两列到中心的横向距离。 */
         private const val GRIP_DX = 4.5f

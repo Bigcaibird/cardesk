@@ -109,13 +109,33 @@ object DockMediaLaunch {
                     Logx.w(LogTags.MEDIA, "Dock 媒体卡：拿不到启动 Intent", "pkg" to action.pkg)
                     return Action.NotLaunchable
                 }
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+                // BUG-20261204-01：若目标音乐 App（如 QQ 音乐）当前正运行在画中画虚拟屏上，
+                // 普通 startActivity 会把已有任务留在原虚拟屏、主屏看起来「点卡片没反应」。
+                // 先将其栈搬回主屏（display 0），再显式带 launchDisplayId=0 全屏拉起。
+                movePackageStackToDefaultDisplay(action.pkg)
+                val optsBundle = runCatching {
+                    val opts = android.app.ActivityOptions.makeBasic()
+                    opts.javaClass
+                        .getMethod("setLaunchDisplayId", Int::class.javaPrimitiveType)
+                        .invoke(opts, android.view.Display.DEFAULT_DISPLAY)
+                    opts.toBundle()
+                }.getOrNull()
                 val started = runCatching {
-                    context.startActivity(intent)
+                    if (optsBundle != null) {
+                        context.startActivity(intent, optsBundle)
+                    } else {
+                        context.startActivity(intent)
+                    }
                     true
-                }.getOrElse {
-                    Logx.w(LogTags.MEDIA, "Dock 媒体卡：拉起音乐 App 失败", it, "pkg" to action.pkg)
-                    false
+                }.getOrElse { firstErr ->
+                    runCatching {
+                        context.startActivity(intent)
+                        true
+                    }.getOrElse {
+                        Logx.w(LogTags.MEDIA, "Dock 媒体卡：拉起音乐 App 失败", firstErr, "pkg" to action.pkg)
+                        false
+                    }
                 }
                 if (!started) return Action.NotLaunchable
                 Logx.event(
@@ -131,5 +151,49 @@ object DockMediaLaunch {
                 Logx.w(LogTags.MEDIA, "Dock 媒体卡：当前会话的 App 拉不起来", "pkg" to (trackPkg ?: ""))
         }
         return action
+    }
+
+    /**
+     * 若 [pkg] 当前正挂在任意虚拟屏（`displayId > 0`，如画中画/浮窗）上，
+     * 在 API 28 上用 `IActivityManager.moveStackToDisplay(stackId, 0)` 把它搬回主屏全屏。
+     * 无权限或不在虚拟屏上时静默返回，不影响后续 `startActivity`。
+     */
+    private fun movePackageStackToDefaultDisplay(pkg: String) {
+        runCatching {
+            val svc = android.app.ActivityManager::class.java
+                .getMethod("getService")
+                .invoke(null) ?: return
+            val stacks = svc.javaClass
+                .getMethod("getAllStackInfos")
+                .invoke(svc) as? List<*> ?: return
+            for (info in stacks) {
+                if (info == null) continue
+                val displayId = runCatching { info.javaClass.getField("displayId").getInt(info) }.getOrNull()
+                    ?: continue
+                if (displayId <= android.view.Display.DEFAULT_DISPLAY) continue
+                val topPkg = runCatching {
+                    (info.javaClass.getField("topActivity").get(info) as? android.content.ComponentName)?.packageName
+                }.getOrNull()
+                val taskNames = runCatching {
+                    (info.javaClass.getField("taskNames").get(info) as? Array<*>)
+                        ?.mapNotNull { it as? String }
+                }.getOrNull().orEmpty()
+                val matched = topPkg == pkg || taskNames.any { it == pkg || it.startsWith("$pkg/") }
+                if (!matched) continue
+                val stackId = runCatching { info.javaClass.getField("stackId").getInt(info) }.getOrNull()
+                    ?: continue
+                svc.javaClass
+                    .getMethod("moveStackToDisplay", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+                    .invoke(svc, stackId, android.view.Display.DEFAULT_DISPLAY)
+                Logx.i(
+                    LogTags.MEDIA,
+                    "Dock 媒体卡：已将画中画中的音乐应用搬回主屏",
+                    "pkg" to pkg,
+                    "fromDisplay" to displayId,
+                    "stackId" to stackId,
+                )
+                return
+            }
+        }
     }
 }

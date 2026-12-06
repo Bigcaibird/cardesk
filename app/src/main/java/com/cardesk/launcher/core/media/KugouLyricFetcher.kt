@@ -74,6 +74,7 @@ object KugouLyricFetcher {
 
     /** LRC `[id:...]` 一类元信息行。 */
     private val LRC_META = Regex("""\[(id|ti|ar|al|by|offset|total|hash|sign|qq|language):.*?]""")
+    private val LRC_OFFSET = Regex("""\[offset:\s*([+-]?\d+)\s*]""", RegexOption.IGNORE_CASE)
 
     /** 行正则。 */
     private val LRC_LINE = Regex("""\[(\d{2}):(\d{2})(?:\.(\d{1,3}))?\](.+)""")
@@ -244,6 +245,8 @@ object KugouLyricFetcher {
      */
     fun parseLrc(raw: String?): List<LyricLine> {
         if (raw.isNullOrBlank()) return emptyList()
+        // LRC 标准 [offset:+N] 表示歌词提前 N ms（即每行时间戳减去 N ms），以前直接被 LRC_META 剥掉了。
+        val offsetMs = LRC_OFFSET.find(raw)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
         val cleaned = raw.replace(KRC_TAG, "").replace(LRC_META, "")
         val out = ArrayList<LyricLine>()
         for (m in LRC_LINE.findAll(cleaned)) {
@@ -258,7 +261,8 @@ object KugouLyricFetcher {
             }
             val text = m.groupValues[4].trim()
             if (text.isEmpty()) continue
-            out.add(LyricLine(min * 60_000L + sec * 1_000L + frac, text))
+            val rawMs = min * 60_000L + sec * 1_000L + frac
+            out.add(LyricLine((rawMs - offsetMs).coerceAtLeast(0L), text))
         }
         return out
     }
