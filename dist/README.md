@@ -6,9 +6,9 @@
 
 | 文件 | 包名 | versionCode | versionName | 签名 | SHA-256 |
 | --- | --- | --- | --- | --- | --- |
-| `CarDesk-platform-ecarx-cardesk-4387-preview.apk` | `com.ecarx.cardesk` | **4387** | `2.0.26-preview` | AOSP platform 签名 | `b9af99afe36c0cfb9662649ed39b33ee653db26c5ec5bae42b8331daa2c7e856` |
+| `CarDesk-platform-ecarx-cardesk-4388.apk` | `com.ecarx.cardesk` | **4388** | `2.0.2` | AOSP platform 签名 | `279d783ce3ed58854a54722adf1fcbb81a3e6529110f352149015f427b8dabc9` |
 
-> 更新通道：**开发版**（`preview`）—— R2 清单 `cardesk/preview/latest.json`
+> 更新通道：**正式版**（`stable`）—— R2 清单 `cardesk/latest.json`
 
 > 这是**唯一需要安装**的包。装到 `/system/priv-app/<dir>/` 后重启。
 
@@ -266,5 +266,6 @@
 | `CarDesk-platform-ecarx-cardesk-4384-preview.apk` | 旧包（com.ecarx.cardesk /4384），**不要装** |
 | `CarDesk-platform-ecarx-cardesk-4385-preview.apk` | 旧包（com.ecarx.cardesk /4385），**不要装** |
 | `CarDesk-platform-ecarx-cardesk-4386-preview.apk` | 旧包（com.ecarx.cardesk /4386），**不要装** |
+| `CarDesk-platform-ecarx-cardesk-4387-preview.apk` | 旧包（com.ecarx.cardesk /4387），**不要装** |
 | `CarDesk-replace-ecarx-4123.apk` | 旧包（com.ecarx.qq.tool /4354），**不要装** |
 | `probe-app.apk` | 旧包（com.cardesk.mediaprobe /1），**不要装** |
