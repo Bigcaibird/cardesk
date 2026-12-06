@@ -44,16 +44,21 @@ class ClimateCabinTest {
         val cabinField = ClimatePage::class.java.getDeclaredField("cabin").apply { isAccessible = true }
         val cabin = cabinField.get(page) as View
 
-        // 初始仅吹脸 (1) → 点吹脚 (x=366, y=100) → 变成 吹脸+吹脚 (3)
-        tap(cabin, 366f, 100f)
+        // 示意块高 236：TOP_Y=44, BOT_PAD=18 -> 三段中心 y ≈ 73 (吹窗4) / 131 (吹脸1) / 189 (吹脚2)
+        // 初始仅吹脸 (1) → 点下区吹脚 → 脸+脚 (3)
+        tap(cabin, 370f, 189f)
         assertEquals(3, HvacCodec.blowingMask(VehicleController.state.blowing))
 
-        // 再点吹窗 (x=602, y=100) → 变成 吹脸+吹脚+吹窗 (7)
-        tap(cabin, 602f, 100f)
+        // 再点上区吹窗 → 三挡齐开 全吹 (7)
+        tap(cabin, 370f, 73f)
         assertEquals(7, HvacCodec.blowingMask(VehicleController.state.blowing))
 
-        // 再点吹脸 (x=129, y=100) → 关掉吹脸，剩 吹脚+吹窗 (6)
-        tap(cabin, 129f, 100f)
+        // 再点中区吹脸 → 关掉吹脸，剩 脚+窗 (6)
+        tap(cabin, 370f, 131f)
         assertEquals(6, HvacCodec.blowingMask(VehicleController.state.blowing))
+
+        // 再点下区吹脚 → 仅剩 吹窗 (4)
+        tap(cabin, 370f, 189f)
+        assertEquals(4, HvacCodec.blowingMask(VehicleController.state.blowing))
     }
 }

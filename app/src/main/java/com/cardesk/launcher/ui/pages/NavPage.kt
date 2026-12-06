@@ -2263,8 +2263,8 @@ class NavPage(context: Context, private val pal: Palette) : FrameLayout(context)
          */
         const val NAV_COLUMN_GAP = 38
 
-        /** 双画卡缝（画板 09-pip：左 903 / 右 909 / 缝 24）。 */
-        const val NAV_COLUMN_GAP_DUAL = 38
+        /** 双画卡缝（REQ-20261204-02：由 38px 收窄为 14px，把空间让给双画画面）。 */
+        const val NAV_COLUMN_GAP_DUAL = 14
 
         /** 音乐卡宽度 ≥ 这个值用设计板版式（第229轮）。 */
         const val COMBINED_NARROW_W = 460

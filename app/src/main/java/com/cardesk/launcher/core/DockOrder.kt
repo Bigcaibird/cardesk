@@ -34,8 +34,8 @@ object DockOrder {
     const val ITEM_QUICK0 = "quick0"
     const val ITEM_QUICK1 = "quick1"
 
-    /** 默认顺序（最左侧为返回键，其余与原画板 1:1 对齐）。 */
-    val DEFAULT: List<String> = listOf(
+    /** 全部可用控件（17 项，含默认隐藏的 A/C、AUTO、前/后除霜，供编辑模式按需添加）。 */
+    val ALL: List<String> = listOf(
         ITEM_BACK,
         ITEM_HOME,
         ITEM_APPS,
@@ -55,7 +55,24 @@ object DockOrder {
         ITEM_QUICK1,
     )
 
-    private val VALID_SET: Set<String> = DEFAULT.toSet()
+    /** 默认显示顺序（默认隐藏 A/C、AUTO、前除霜、后除霜，可在「调整 Dock 按钮顺序」中随时加回）。 */
+    val DEFAULT: List<String> = listOf(
+        ITEM_BACK,
+        ITEM_HOME,
+        ITEM_APPS,
+        ITEM_SPLIT,
+        ITEM_360,
+        ITEM_MEDIA,
+        ITEM_POWER,
+        ITEM_TEMP_DRIVER,
+        ITEM_FAN,
+        ITEM_TEMP_PASS,
+        ITEM_CIRC,
+        ITEM_QUICK0,
+        ITEM_QUICK1,
+    )
+
+    private val VALID_SET: Set<String> = ALL.toSet()
 
     /** v2 前缀：显式保存用户自定义子集（允许删减按键/控件，不再强制补齐缺失项）。 */
     const val CUSTOM_PREFIX = "v2:"
@@ -120,14 +137,14 @@ object DockOrder {
         return seen.toList()
     }
 
-    /** 规整全量顺序：去空、去重、过滤未知 ID，缺失项按默认顺序补齐（恰好 17 项）。 */
+    /** 规整全量顺序：去空、去重、过滤未知 ID，缺失项按全量顺序补齐（恰好 17 项）。 */
     fun normalize(raw: List<String>): List<String> {
-        val seen = LinkedHashSet<String>(DEFAULT.size)
+        val seen = LinkedHashSet<String>(ALL.size)
         for (item in raw) {
             val trimmed = item.trim()
             if (trimmed in VALID_SET) seen.add(trimmed)
         }
-        for (def in DEFAULT) {
+        for (def in ALL) {
             seen.add(def)
         }
         return seen.toList()
@@ -142,7 +159,7 @@ object DockOrder {
         }
         val parts = csv.split(',').map { it.trim() }.filter { it.isNotEmpty() }
         // 升级兼容：老版本已保存的 16 项自定义顺序中不含 back 时，把返回键补到最左侧
-        if (ITEM_BACK !in parts && parts.size == DEFAULT.size - 1 && parts.all { it in VALID_SET }) {
+        if (ITEM_BACK !in parts && parts.size == ALL.size - 1 && parts.all { it in VALID_SET }) {
             return normalize(listOf(ITEM_BACK) + parts)
         }
         val cleaned = sanitize(parts)
@@ -177,10 +194,10 @@ object DockOrder {
         return list + trimmed
     }
 
-    /** 当前未在 Dock 上显示、可重新添加的控件/按键列表（按默认顺序排列）。 */
+    /** 当前未在 Dock 上显示、可重新添加的控件/按键列表（按全量顺序排列）。 */
     fun missing(order: List<String>): List<String> {
         val present = sanitize(order).toSet()
-        return DEFAULT.filter { it !in present }
+        return ALL.filter { it !in present }
     }
 
     /**

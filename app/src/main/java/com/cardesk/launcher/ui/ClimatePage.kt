@@ -2,9 +2,11 @@ package com.cardesk.launcher.ui
 
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
@@ -137,7 +139,6 @@ class ClimatePage(context: Context, private val pal: Palette) : FrameLayout(cont
         buildDial(card, driver = true)
         buildDial(card, driver = false)
         buildFan(card)
-        buildModes(card)
         buildFuncs(card)
         buildDefrost(card)
         buildCabin(card)
@@ -374,7 +375,7 @@ class ClimatePage(context: Context, private val pal: Palette) : FrameLayout(cont
         }
     }
 
-    /** 座舱出风示意（画板里的内嵌槽，可点按切换吹脸 / 吹脚 / 吹窗）。 */
+    /** 座舱出风示意（原车同款三区吹风示意图，点击上/中/下风道独立开关，覆盖全部 7 种组合）。 */
     private fun buildCabin(card: FrameLayout) {
         cabin = ClimateCabin(context).apply {
             palette = this@ClimatePage.pal
@@ -382,7 +383,7 @@ class ClimatePage(context: Context, private val pal: Palette) : FrameLayout(cont
                 val current = HvacCodec.blowingMask(VehicleController.state.blowing)
                 val next = current xor bit
                 if (next != 0) {
-                    Logx.event(LogTags.HVAC, "空调浮层：座舱出风方向", "bit" to bit, "from" to current, "to" to next)
+                    Logx.event(LogTags.HVAC, "空调浮层：吹风风道开关", "bit" to bit, "from" to current, "to" to next)
                     VehicleController.setBlowingMask(next)
                     refresh()
                 }
@@ -558,8 +559,8 @@ class ClimatePage(context: Context, private val pal: Palette) : FrameLayout(cont
 
         // —— 功能行 ——
 
-        /** 功能胶囊行顶部 / 高。 */
-        const val FUNC_TOP = 561
+        /** 功能胶囊行顶部 / 高（去掉吹风模式行后整体上移）。 */
+        const val FUNC_TOP = 408
         const val FUNC_H = 60
 
         /** 4 个功能胶囊的起点。 */
@@ -570,8 +571,8 @@ class ClimatePage(context: Context, private val pal: Palette) : FrameLayout(cont
 
         // —— 除霜行 ——
 
-        /** 除霜行顶部 / 高（画板里这行比上面矮一档）。 */
-        const val DEFROST_TOP = 636
+        /** 除霜行顶部 / 高。 */
+        const val DEFROST_TOP = 486
         const val DEFROST_H = 49
 
         /** 两个除霜胶囊的起点。 */
@@ -582,11 +583,11 @@ class ClimatePage(context: Context, private val pal: Palette) : FrameLayout(cont
 
         // —— 座舱示意 ——
 
-        /** 座舱示意块左上角 / 尺寸（740×172，与模式与功能行同宽地居中）。 */
+        /** 座舱示意块左上角 / 尺寸（740×236，整体上移并增高便于行车点按三段风道）。 */
         const val CABIN_X = 590
-        const val CABIN_TOP = 739
+        const val CABIN_TOP = 570
         const val CABIN_W = 740
-        const val CABIN_H = 172
+        const val CABIN_H = 236
 
         /** 吹风模式按钮文案（掩码 → 文案）。 */
         val MODE_LABELS = mapOf(
@@ -1009,10 +1010,9 @@ private class ClimateFanBars(context: Context) : View(context) {
 }
 
 /**
- * 座舱出风示意：三个座位 + 下方「吹脸 / 吹脚 / 吹窗」，随吹风模式亮灭。
+ * 原车同款座舱吹风示意图：左侧风叶 + 三段扇形出风区（上：吹窗 / 中：吹脸 / 下：吹脚）+ 乘员坐姿剪影。
  *
- * 语义与原 [com.cardesk.launcher.ui.widget.CabinView] 一致（[setFlow] 三个布尔），
- * 只是画法换成画板里的「三个圆形图标 + 文字标签」。
+ * 点击整块示意图按「吹脸 → 吹脚 → 吹窗」三挡循环切换，对应风道高亮渐隐流光。
  */
 private class ClimateCabin(context: Context) : View(context) {
 
@@ -1022,12 +1022,13 @@ private class ClimateCabin(context: Context) : View(context) {
             invalidate()
         }
 
+    /** 点击上（吹窗 4）/ 中（吹脸 1）/ 下（吹脚 2）风道独立开关，自由组合全部 7 种出风模式。 */
     var onZoneTap: ((bit: Int) -> Unit)? = null
 
     private var face = false
     private var feet = false
     private var wind = false
-    private var downZone = -1
+    private var downBit = 0
 
     fun setFlow(face: Boolean, feet: Boolean, wind: Boolean) {
         if (this.face == face && this.feet == feet && this.wind == wind) return
@@ -1038,140 +1039,230 @@ private class ClimateCabin(context: Context) : View(context) {
     }
 
     private val wellPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val circlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val bandPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val sepPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 2.5f
+        strokeWidth = 1.6f
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val personPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 4.6f
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val fanPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2.0f
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        textAlign = Paint.Align.CENTER
         textSize = LABEL_TEXT
     }
-    private val glyphPath = Path()
+    private val bandPath = Path()
+    private val sepPath = Path()
+    private val personPath = Path()
+    private val fanPath = Path()
 
     override fun onDraw(canvas: Canvas) {
-        // 内嵌槽：画板里这块**比面板暗一档**（day #E3E7E9 / night #2A3038）。
-        // 这里不能用 surfaceSoft —— 日间的 surfaceSoft 是「比面板更白的白」，
-        // 铺上去整块直接消失；用 6% 的正文色压一层，日间变灰、夜间自然变亮，正好同向。
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+
+        // 内嵌底槽
         wellPaint.color = CardStyle.scaleAlpha(palette.text, 0.06f)
-        canvas.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), WELL_RADIUS, WELL_RADIUS, wellPaint)
+        canvas.drawRoundRect(0f, 0f, w, h, WELL_RADIUS, WELL_RADIUS, wellPaint)
 
+        // 左上角标题 + 右上角当前模式与提示
         textPaint.textAlign = Paint.Align.LEFT
+        textPaint.textSize = LABEL_TEXT
         textPaint.color = palette.textDim
-        canvas.drawText("座舱出风示意", PAD, TITLE_BASELINE, textPaint)
+        canvas.drawText("吹风方向", PAD, TITLE_BASELINE, textPaint)
 
+        val currentName = buildList {
+            if (wind) add("吹窗")
+            if (face) add("吹脸")
+            if (feet) add("吹脚")
+        }.joinToString(" + ").ifEmpty { "未开启" }
         textPaint.textAlign = Paint.Align.RIGHT
         textPaint.textSize = HINT_TEXT
-        textPaint.color = palette.textFaint
-        canvas.drawText("点按切换出风方向", width - PAD, TITLE_BASELINE, textPaint)
-        textPaint.textSize = LABEL_TEXT
+        textPaint.color = palette.accent
+        canvas.drawText("$currentName · 点击各风道自由组合", w - PAD, TITLE_BASELINE, textPaint)
 
-        drawZone(canvas, ZONE_X[0], "吹脸", face, window = false)
-        drawZone(canvas, ZONE_X[1], "吹脚", feet, window = false)
-        drawZone(canvas, ZONE_X[2], "吹窗", wind, window = true)
+        // ---- 原车风格三区扇形风道（居中铺开，按高度等分为上/中/下三段）----
+        val fanX = w * 0.24f
+        val fanY = (TOP_Y + (h - BOT_PAD)) * 0.5f
+        val coneRight = w * 0.76f
+        val topY = TOP_Y
+        val botY = h - BOT_PAD
+        val bandH = (botY - topY) / 3f
+        val midTopY = topY + bandH
+        val midBotY = topY + bandH * 2f
+        val bendX = fanX + (coneRight - fanX) * 0.30f
+
+        // 1) 上区：吹窗 (bit = 4)
+        bandPath.reset()
+        bandPath.moveTo(fanX + 6f, fanY - 2f)
+        bandPath.quadTo(bendX, topY, bendX + 26f, topY)
+        bandPath.lineTo(coneRight, topY)
+        bandPath.lineTo(coneRight, midTopY)
+        bandPath.lineTo(bendX + 18f, midTopY)
+        bandPath.quadTo(bendX - 10f, midTopY, fanX + 6f, fanY - 1f)
+        bandPath.close()
+        drawBand(canvas, bandPath, fanX, coneRight, active = wind, pressing = downBit == 4)
+
+        // 2) 中区：吹脸 (bit = 1)
+        bandPath.reset()
+        bandPath.moveTo(fanX + 6f, fanY - 1f)
+        bandPath.quadTo(bendX - 10f, midTopY, bendX + 18f, midTopY)
+        bandPath.lineTo(coneRight, midTopY)
+        bandPath.lineTo(coneRight, midBotY)
+        bandPath.lineTo(bendX + 18f, midBotY)
+        bandPath.quadTo(bendX - 10f, midBotY, fanX + 6f, fanY + 1f)
+        bandPath.close()
+        drawBand(canvas, bandPath, fanX, coneRight, active = face, pressing = downBit == 1)
+
+        // 3) 下区：吹脚 (bit = 2)
+        bandPath.reset()
+        bandPath.moveTo(fanX + 6f, fanY + 1f)
+        bandPath.quadTo(bendX - 10f, midBotY, bendX + 18f, midBotY)
+        bandPath.lineTo(coneRight, midBotY)
+        bandPath.lineTo(coneRight, botY)
+        bandPath.lineTo(bendX + 26f, botY)
+        bandPath.quadTo(bendX, botY, fanX + 6f, fanY + 2f)
+        bandPath.close()
+        drawBand(canvas, bandPath, fanX, coneRight, active = feet, pressing = downBit == 2)
+
+        // 两条柔和风道分隔弧线
+        sepPaint.color = CardStyle.scaleAlpha(palette.text, 0.24f)
+        sepPath.reset()
+        sepPath.moveTo(fanX + 8f, fanY - 1f)
+        sepPath.quadTo(bendX - 10f, midTopY, bendX + 18f, midTopY)
+        sepPath.lineTo(coneRight - 14f, midTopY)
+        canvas.drawPath(sepPath, sepPaint)
+
+        sepPath.reset()
+        sepPath.moveTo(fanX + 8f, fanY + 1f)
+        sepPath.quadTo(bendX - 10f, midBotY, bendX + 18f, midBotY)
+        sepPath.lineTo(coneRight - 14f, midBotY)
+        canvas.drawPath(sepPath, sepPaint)
+
+        // 左侧风叶小图标（对应原车出风口风叶）
+        drawFanIcon(canvas, fanX - 6f, fanY)
+
+        // 中右部乘员坐姿剪影（与领克原车示意图一致：头圆 + 靠背躯干 + 大腿 + 小腿）
+        val px = w * 0.56f
+        val py = h * 0.57f
+        personPaint.color = CardStyle.scaleAlpha(palette.text, 0.88f)
+        canvas.drawCircle(px + 22f, py - 24f, 10.5f, personPaint)
+        personPath.reset()
+        personPath.moveTo(px + 18f, py - 5f)
+        personPath.lineTo(px + 8f, py + 12f)
+        personPath.quadTo(px + 5f, py + 17f, px - 2f, py + 17f)
+        personPath.lineTo(px - 22f, py + 17f)
+        personPath.quadTo(px - 28f, py + 17f, px - 31f, py + 23f)
+        personPath.lineTo(px - 42f, py + 44f)
+        canvas.drawPath(personPath, personPaint)
+
+        // 右侧三挡文字标签（与三段风道一一对齐）
+        val labelX = coneRight + 16f
+        textPaint.textAlign = Paint.Align.LEFT
+        textPaint.textSize = ZONE_TAG_TEXT
+        textPaint.color = if (wind) palette.accent else palette.textFaint
+        canvas.drawText("吹窗", labelX, (topY + midTopY) * 0.5f + 5f, textPaint)
+        textPaint.color = if (face) palette.accent else palette.textFaint
+        canvas.drawText("吹脸", labelX, (midTopY + midBotY) * 0.5f + 5f, textPaint)
+        textPaint.color = if (feet) palette.accent else palette.textFaint
+        canvas.drawText("吹脚", labelX, (midBotY + botY) * 0.5f + 5f, textPaint)
     }
 
-    private fun drawZone(canvas: Canvas, cx: Float, label: String, active: Boolean, window: Boolean) {
-        // 亮态 = accentSoft 圆底 + accent 图标 + accent 字；灭态 = 不画底、图标和字都退成最弱的灰。
-        if (active) {
-            circlePaint.color = palette.accentSoft
-            canvas.drawCircle(cx, ICON_CY, ICON_R, circlePaint)
+    private fun drawBand(canvas: Canvas, path: Path, x0: Float, x1: Float, active: Boolean, pressing: Boolean) {
+        val base = if (active) palette.accent else palette.text
+        val startAlpha = when {
+            active -> if (pressing) 0.56f else 0.44f
+            pressing -> 0.22f
+            else -> 0.10f
         }
-        glyphPaint.color = if (active) palette.accent else palette.textFaint
-        if (window) drawWindowGlyph(canvas, cx, ICON_CY) else drawAirGlyph(canvas, cx, ICON_CY)
-
-        textPaint.textAlign = Paint.Align.CENTER
-        textPaint.color = if (active) palette.accent else palette.textFaint
-        canvas.drawText(label, cx, LABEL_BASELINE, textPaint)
+        val midAlpha = if (active) 0.24f else 0.05f
+        bandPaint.shader = LinearGradient(
+            x0, 0f, x1, 0f,
+            intArrayOf(
+                CardStyle.scaleAlpha(base, startAlpha),
+                CardStyle.scaleAlpha(base, midAlpha),
+                CardStyle.scaleAlpha(base, 0f),
+            ),
+            floatArrayOf(0f, 0.58f, 1f),
+            Shader.TileMode.CLAMP,
+        )
+        canvas.drawPath(path, bandPaint)
+        bandPaint.shader = null
     }
 
-    /** 「吹脸 / 吹脚」的风纹：三条向左收的波浪，左端一个小卷。 */
-    private fun drawAirGlyph(canvas: Canvas, cx: Float, cy: Float) {
-        glyphPath.reset()
-        for (i in -1..1) {
-            val y = cy + i * 9f
-            glyphPath.moveTo(cx + 14f, y)
-            glyphPath.cubicTo(cx + 5f, y - 4f, cx - 1f, y + 4f, cx - 7f, y)
-        }
-        canvas.drawPath(glyphPath, glyphPaint)
-        // 左端的小卷：画板里三条线的左端都收进一个半圆
-        canvas.drawArc(cx - 18f, cy - 6f, cx - 6f, cy + 6f, 90f, 250f, false, glyphPaint)
-    }
-
-    /** 「吹窗」的图标：前风挡梯形 + 下方三道除霜气流。 */
-    private fun drawWindowGlyph(canvas: Canvas, cx: Float, cy: Float) {
-        glyphPath.reset()
-        glyphPath.moveTo(cx - 15f, cy - 9f)
-        glyphPath.lineTo(cx + 15f, cy - 9f)
-        glyphPath.lineTo(cx + 11f, cy + 5f)
-        glyphPath.lineTo(cx - 11f, cy + 5f)
-        glyphPath.close()
-        canvas.drawPath(glyphPath, glyphPaint)
-        for (i in -1..1) {
-            val x = cx + i * 8f
-            canvas.drawLine(x + 3f, cy + 10f, x - 1f, cy + 16f, glyphPaint)
+    /** 根据点击 y 坐标返回对应的风道掩码位：上区吹窗(4) / 中区吹脸(1) / 下区吹脚(2)。 */
+    private fun bandBitAt(x: Float, y: Float): Int {
+        if (x < 0f || x > width.toFloat() || y < TOP_Y - 6f || y > height.toFloat()) return 0
+        val botY = height.toFloat() - BOT_PAD
+        val bandH = (botY - TOP_Y) / 3f
+        return when {
+            y < TOP_Y + bandH -> 4 // 吹窗
+            y < TOP_Y + bandH * 2f -> 1 // 吹脸
+            else -> 2 // 吹脚
         }
     }
 
-    private fun zoneAt(x: Float, y: Float): Int {
-        if (y < 36f || y > height.toFloat()) return -1
-        for (i in ZONE_X.indices) {
-            if (abs(x - ZONE_X[i]) <= ZONE_HIT_HALF_W) return i
+    /** 左侧 4 叶小风扇图标。 */
+    private fun drawFanIcon(canvas: Canvas, cx: Float, cy: Float) {
+        fanPaint.color = CardStyle.scaleAlpha(palette.text, 0.78f)
+        for (deg in floatArrayOf(0f, 90f, 180f, 270f)) {
+            canvas.save()
+            canvas.rotate(deg, cx, cy)
+            fanPath.reset()
+            fanPath.moveTo(cx, cy)
+            fanPath.cubicTo(cx - 5f, cy - 10f, cx + 6f, cy - 13f, cx + 2f, cy - 2f)
+            fanPath.close()
+            canvas.drawPath(fanPath, fanPaint)
+            canvas.restore()
         }
-        return -1
     }
 
     @android.annotation.SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                downZone = zoneAt(event.x, event.y)
-                return downZone != -1
+                downBit = bandBitAt(event.x, event.y)
+                if (downBit != 0) {
+                    invalidate()
+                    return true
+                }
+                return false
             }
             MotionEvent.ACTION_UP -> {
-                val hit = downZone
-                downZone = -1
-                if (hit != -1 && zoneAt(event.x, event.y) == hit) {
+                val hit = downBit
+                downBit = 0
+                invalidate()
+                if (hit != 0 && bandBitAt(event.x, event.y) == hit) {
                     performClick()
-                    onZoneTap?.invoke(ZONE_BITS[hit])
+                    onZoneTap?.invoke(hit)
                     return true
                 }
             }
-            MotionEvent.ACTION_CANCEL -> downZone = -1
+            MotionEvent.ACTION_CANCEL -> {
+                downBit = 0
+                invalidate()
+            }
         }
         return super.onTouchEvent(event)
     }
 
     companion object {
-        /** 块内左右留白。 */
         const val PAD = 23f
-
-        /** 块圆角（画板 18）。 */
         const val WELL_RADIUS = 18f
-
-        /** 标题 / 提示的字号。 */
         const val LABEL_TEXT = 14f
         const val HINT_TEXT = 12f
-
-        /** 标题基线（画板墨迹底 y772 − 块顶 739）。 */
-        const val TITLE_BASELINE = 34f
-
-        /** 三个座位图标的中心 x（画板 719 / 956 / 1192 − 块左 590）。 */
-        val ZONE_X = floatArrayOf(129f, 366f, 602f)
-
-        /** 三个按钮对应的吹风掩码位：吹脸(1) / 吹脚(2) / 吹窗(4)。 */
-        val ZONE_BITS = intArrayOf(1, 2, 4)
-
-        /** 单个出风按钮的水平点击热区半宽。 */
-        const val ZONE_HIT_HALF_W = 110f
-
-        /** 图标中心 y 与亮态圆底半径。 */
-        const val ICON_CY = 84f
-        const val ICON_R = 32f
-
-        /** 标签基线（画板墨迹底 y883 − 块顶 739）。 */
-        const val LABEL_BASELINE = 144f
+        const val ZONE_TAG_TEXT = 15f
+        const val TITLE_BASELINE = 30f
+        const val TOP_Y = 44f
+        const val BOT_PAD = 18f
     }
 }

@@ -705,7 +705,11 @@ class MusicController private constructor() {
         // 上次歌曲状态：启动时恢复
         store = LastTrackStore(app)
         // 第126轮：读「默认媒体源」—— QQ 广播的采纳条件之一。
-        runCatching { prefs = com.cardesk.launcher.core.Prefs(app) }
+        runCatching {
+            val p = com.cardesk.launcher.core.Prefs(app)
+            prefs = p
+            lyricTimeOffsetMs = p.lyricTimeOffsetMs.toLong()
+        }
         restoreLastSongState()
         MusicSessionTracker.get().addListener(trackerListener)
         MusicSessionTracker.get().addActionStateListener(trackerActionListener)
@@ -1628,6 +1632,18 @@ class MusicController private constructor() {
         listeners.forEach { it.onLyricChanged(null, -1, 0f) }
     }
 
+    /** 用户手动微调的歌词时间偏移（毫秒，正值 = 歌词提前；BUG-20261205-01）。 */
+    @Volatile
+    private var lyricTimeOffsetMs: Long = 0L
+
+    /** 更新歌词时间偏移并立刻刷新当前句（设置页拖动实时生效）。 */
+    fun setLyricTimeOffsetMs(offsetMs: Int) {
+        val clamped = offsetMs.coerceIn(-3000, 3000).toLong()
+        if (lyricTimeOffsetMs == clamped) return
+        lyricTimeOffsetMs = clamped
+        main.post { recomputeLyric() }
+    }
+
     private fun recomputeLyric() {
         val t = track ?: return
         val timeline = lyric
@@ -1637,8 +1653,9 @@ class MusicController private constructor() {
             }
             return
         }
-        val index = timeline.indexAt(t.positionMs)
-        val wipe = if (index < 0) 0f else timeline.wipeFraction(t.positionMs, index, t.durationMs)
+        val effectivePosMs = (t.positionMs + lyricTimeOffsetMs).coerceAtLeast(0L)
+        val index = timeline.indexAt(effectivePosMs)
+        val wipe = if (index < 0) 0f else timeline.wipeFraction(effectivePosMs, index, t.durationMs)
         // —— 播放器自报的当前句（第七十八轮新增）
         //
         // 「现在唱到哪一句」有两条来源：

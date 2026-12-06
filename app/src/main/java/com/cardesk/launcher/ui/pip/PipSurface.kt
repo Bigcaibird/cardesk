@@ -1008,10 +1008,26 @@ class PipSurface(context: Context, private val pal: Palette) : FrameLayout(conte
         }
     }
 
-    /** 宿主 Activity 回到屏幕（`onStart`）：若此刻就在导航页，延迟补一次 onResume 唤醒。 */
+    /** 宿主 Activity 回到屏幕（`onStart`）：若此刻就在导航页，体检输出面并延迟补一次 onResume 唤醒。 */
     fun onHostStarted() {
-        if (contentVisible && needsResumeWake && ready && content != null && packageName.isNotBlank()) {
-            scheduleResumeWake("回桌面", RESUME_WAKE_REBUILD_DELAY_MS)
+        if (contentVisible && ready && content != null && packageName.isNotBlank()) {
+            checkDisplaySurface("回桌面")
+            if (needsResumeWake) {
+                scheduleResumeWake("回桌面", RESUME_WAKE_REBUILD_DELAY_MS)
+            }
+        }
+    }
+
+    /**
+     * 宿主 Activity 回到前台（`onResume`）：兜底处理 `surfaceCreated` 发生在 `onStart` 之后、
+     * `HomeForeground.isOnScreen` 尚未置位时记账滞留的 `needsResumeWake`（实车 1204 日志 08:40:48 现场）。
+     */
+    fun onHostResumed() {
+        if (contentVisible && ready && content != null && packageName.isNotBlank()) {
+            checkDisplaySurface("回桌面恢复")
+            if (needsResumeWake) {
+                scheduleResumeWake("回桌面恢复", RESUME_WAKE_REBUILD_DELAY_MS)
+            }
         }
     }
 
@@ -1227,6 +1243,9 @@ class PipSurface(context: Context, private val pal: Palette) : FrameLayout(conte
                 externalOverlayOn = lastExternalOverlayOn == true,
             )
             if (!should || v == null) return
+            // 唤醒前先体检输出面：若 360 退出或重建期间 VirtualDisplay 丢了 Surface，
+            // 先把 Surface 绑回再 setFocusedStack，避免只唤醒栈却无处出帧。
+            checkDisplaySurface(resumeWakeTag)
             val woke = runCatching { ActivityEmbed.resumeHostedTask(v, packageName) }
                 .onFailure { Logx.w(LogTags.NAV_UI, "唤醒画中画承载任务异常", it, "role" to role, "tag" to resumeWakeTag) }
                 .getOrDefault(false)
@@ -1358,6 +1377,12 @@ class PipSurface(context: Context, private val pal: Palette) : FrameLayout(conte
         // 而且**不需要重启应用**：把 surface 重新绑上就恢复（≈ 用户手动全屏→还原）。
         // 修好了就跳过这一轮的黑屏自愈，别让后面的像素判据再折腾一次。
         if (checkDisplaySurface("看门狗")) return
+        // —— 滞留唤醒欠账兜底（BUG-20261202-02）——
+        // 承载面重建或 360 退出若恰好落在 isOnScreen 切换间隙，needsResumeWake 会被记账却无人排程；
+        // 看门狗每 3 秒检查一次，避免主画地图长期停在 pause 黑屏态。
+        if (needsResumeWake && PipFocusPolicy.mayWake(focusRole, dualPip)) {
+            scheduleResumeWake("看门狗补唤醒", 0L)
+        }
         // —— 黑屏自愈（第六十七轮）：进程活着但画面没了的情形
         checkBlackScreen()
         // —— 虚拟屏无任何任务兜底：主界面崩溃但子进程（:push/:locationservice）仍存活时，

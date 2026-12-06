@@ -495,6 +495,26 @@ class DockBarView(context: Context) : View(context) {
             }
         }
 
+        // 在音乐控件左右两端边界画细竖线划分区域（与参考图一致；编辑拖拽态不画）
+        if (!reorderMode) {
+            val mediaIdx = slots.indexOfFirst { it.id == DockOrder.ITEM_MEDIA }
+            if (mediaIdx >= 0) {
+                val mediaSlot = slots[mediaIdx]
+                stroke.color = DOCK_DIVIDER
+                stroke.strokeWidth = 1.6f
+                stroke.strokeCap = Paint.Cap.ROUND
+                val halfH = 19f
+                if (mediaIdx > 0) {
+                    val leftX = (slots[mediaIdx - 1].right + mediaSlot.left) / 2f
+                    canvas.drawLine(leftX, cy - halfH, leftX, cy + halfH, stroke)
+                }
+                if (mediaIdx < slots.lastIndex) {
+                    val rightX = (mediaSlot.right + slots[mediaIdx + 1].left) / 2f
+                    canvas.drawLine(rightX, cy - halfH, rightX, cy + halfH, stroke)
+                }
+            }
+        }
+
         // 最后把正在拖动的控件浮在最上层，放大并描亮边框
         if (activeDrag != null) {
             val dragW = dragSlotWidth.takeIf { it > 0f } ?: DockOrder.widthOf(activeDrag)
@@ -604,7 +624,7 @@ class DockBarView(context: Context) : View(context) {
     /** 返回键（最左侧：简洁向左折线箭头，与网格 / 分屏 / 360 同 72×72 命中区）。 */
     private fun drawBack(canvas: Canvas, cx: Float, cy: Float) {
         withPress(canvas, "back", cx, cy) {
-            stroke.color = Skin.TEXT_SOFT
+            stroke.color = DOCK_WHITE
             stroke.strokeWidth = 3.6f
             val p = Path().apply {
                 moveTo(cx + 8f, cy - 17f)
@@ -624,7 +644,7 @@ class DockBarView(context: Context) : View(context) {
         val active = activePage == 0
         val tile = RectF(left, cy - size / 2f, left + size, cy + size / 2f)
         withPress(canvas, "home", tile.centerX(), cy) {
-            stroke.color = if (active) Skin.ACCENT else Skin.TEXT_SOFT
+            stroke.color = if (active) Skin.ACCENT else DOCK_WHITE
             stroke.strokeWidth = 2.6f
             HomeHouseIcon.draw(canvas, tile.centerX(), cy, HOME_ICON_UNIT, stroke)
         }
@@ -638,7 +658,7 @@ class DockBarView(context: Context) : View(context) {
     private fun drawApps(canvas: Canvas, cx: Float, cy: Float) {
         val active = appsOpen
         withPress(canvas, "apps", cx, cy) {
-            fill.color = if (active) Skin.ACCENT else Skin.TEXT_SOFT
+            fill.color = if (active) Skin.ACCENT else DOCK_WHITE
             // 3×3 宫格：每格 12×12、间距 6 —— 总宽 48，落在 72 的键面里。
             for (row in 0..2) for (col in 0..2) {
                 val left = cx - 24f + col * 18f
@@ -652,7 +672,7 @@ class DockBarView(context: Context) : View(context) {
     /** 分屏键（画板：两个并排的圆角矩形，无底板）。 */
     private fun drawSplit(canvas: Canvas, cx: Float, cy: Float) {
         withPress(canvas, "split", cx, cy) {
-            stroke.color = Skin.TEXT_SOFT
+            stroke.color = DOCK_WHITE
             stroke.strokeWidth = 3.2f
             r.set(cx - 24f, cy - 20f, cx - 2f, cy + 20f)
             canvas.drawRoundRect(r, 6f, 6f, stroke)
@@ -666,7 +686,7 @@ class DockBarView(context: Context) : View(context) {
     private fun draw360(canvas: Canvas, cx: Float, cy: Float) {
         withPress(canvas, "360", cx, cy) {
             // 圆角 10、1.8px 描边：日间模式下这层浅蓝在白底上看不见，沿用主题弱文字色。
-            stroke.color = if (Skin.isNight) Skin.TEXT else Skin.TEXT_SOFT
+            stroke.color = DOCK_WHITE
             stroke.strokeWidth = 2.6f
             r.set(cx - 28f, cy - 20f, cx + 28f, cy + 20f)
             canvas.drawRoundRect(r, 14f, 14f, stroke)
@@ -762,7 +782,7 @@ class DockBarView(context: Context) : View(context) {
         canvas.translate(swipeOffset, 0f)
         text.textSize = 19f
         text.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        text.color = Skin.TEXT
+        text.color = DOCK_WHITE
         // 文本区宽度 `textW` 由 Dock 尺寸决定；歌名超宽时在区内循环滚动，
         // 不再用省略号截断。短歌名仍然直接画，行为不变。
         val titleFullW = text.measureText(mediaTitle)
@@ -807,7 +827,7 @@ class DockBarView(context: Context) : View(context) {
         }
         text.typeface = Typeface.DEFAULT
         text.textSize = 14f
-        text.color = Skin.TEXT_SOFT
+        text.color = DOCK_WHITE_SUB
         canvas.drawText(clip(mediaArtist, text, textW), textLeft, cy + 19f, text)
         canvas.restore()
 
@@ -815,13 +835,13 @@ class DockBarView(context: Context) : View(context) {
             text.textAlign = Paint.Align.LEFT
             text.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             text.textSize = 19f
-            text.color = Skin.TEXT
+            text.color = DOCK_WHITE
             canvas.save()
             canvas.translate(-swipeOffset, 0f)
             canvas.drawText(clip(swipePreviewTitle, text, textW), textLeft, cy - 5f, text)
             text.typeface = Typeface.DEFAULT
             text.textSize = 14f
-            text.color = Skin.TEXT_SOFT
+            text.color = DOCK_WHITE_SUB
             canvas.drawText(clip(swipePreviewArtist, text, textW), textLeft, cy + 19f, text)
             canvas.restore()
         }
@@ -829,7 +849,7 @@ class DockBarView(context: Context) : View(context) {
         // —— 播放暂停键：裸图标（去除圆形底板，保持原命中区与图标大小）——
         val playCx = left + w - MEDIA_PLAY_FROM_RIGHT
         withPress(canvas, "play", playCx, cy) {
-            fill.color = Skin.TEXT
+            fill.color = DOCK_WHITE
             if (mediaPlaying) {
                 // 暂停：两根竖条（第三百三十轮按用户「圆环不动、只放大里面的图标」：
                 // 图标占圆径 50% —— 条高 32 / 条宽 9.6 / 间距 4 / 圆角 3.4）
@@ -872,7 +892,7 @@ class DockBarView(context: Context) : View(context) {
     private fun drawPower(canvas: Canvas, cx: Float, cy: Float) {
         val on = hvac?.power == true
         withPress(canvas, "power", cx, cy) {
-            stroke.color = if (on) Skin.ACCENT else Skin.TEXT_SOFT
+            stroke.color = if (on) Skin.ACCENT else DOCK_WHITE
             stroke.strokeWidth = 3.4f
             r.set(cx - 20f, cy - 21f, cx + 20f, cy + 19f)
             canvas.drawArc(r, 300f, 300f, false, stroke)
@@ -937,10 +957,10 @@ class DockBarView(context: Context) : View(context) {
         canvas.save()
         if (pulse != 1f) canvas.scale(pulse, pulse, cx, cy)
         text.textSize = numSize * k
-        text.color = Skin.TEXT
+        text.color = DOCK_WHITE
         canvas.drawText(shown, place.left, place.numberBaseline, text)
         text.textSize = degSize * k
-        text.color = Skin.TEXT_SOFT
+        text.color = DOCK_WHITE_SUB
         canvas.drawText("°", place.left + numW, place.degreeBaseline, text)
         canvas.restore()
 
@@ -967,7 +987,7 @@ class DockBarView(context: Context) : View(context) {
      * 也和中间那组温度数字的语义对不上；现在就是标准的减号 / 加号。
      */
     private fun plusMinus(canvas: Canvas, cx: Float, cy: Float, plus: Boolean) {
-        stroke.color = Skin.TEXT_SOFT
+        stroke.color = DOCK_WHITE
         stroke.strokeWidth = 2.8f
         stroke.strokeCap = Paint.Cap.ROUND
         val half = 9f
@@ -1005,7 +1025,7 @@ class DockBarView(context: Context) : View(context) {
         val cy = top + size / 2f
 
         withPress(canvas, "fan", cx, cy) {
-            val glyphColor = if (on) Skin.ACCENT else Skin.TEXT_SOFT
+            val glyphColor = if (on) Skin.ACCENT else DOCK_WHITE
             val pulse = fanPulse.scale
             canvas.save()
             if (pulse != 1f) canvas.scale(pulse, pulse, cx, cy)
@@ -1056,7 +1076,7 @@ class DockBarView(context: Context) : View(context) {
         val shown = if (auto) 7 else level.coerceIn(0, 7)
         if (shown <= 0) return
         val dotOn = if (auto) CardStyle.scaleAlpha(color, 0.75f) else color
-        val dotOff = CardStyle.scaleAlpha(Skin.TEXT_SOFT, 0.55f)
+        val dotOff = 0x55FFFFFF
         val pitch = 6.4f
         val startX = cx - pitch * 3f
         for (i in 0 until 7) {
@@ -1081,9 +1101,9 @@ class DockBarView(context: Context) : View(context) {
         withPress(canvas, label, rect.centerX(), cy) {
             text.textAlign = Paint.Align.CENTER
             text.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            text.textSize = 17f
-            text.color = if (active) Skin.ACCENT else Skin.TEXT_SOFT
-            canvas.drawText(label, rect.centerX(), cy + 6.5f, text)
+            text.textSize = 24f
+            text.color = if (active) Skin.ACCENT else DOCK_WHITE
+            canvas.drawText(label, rect.centerX(), cy + 8.5f, text)
         }
         // 命中区：横向用**胶囊自身的宽度**（A/C 56、AUTO 64，都 ≥56），纵向放大到 56。
         // 若在这里也套 56 宽的中心盒，A/C 与 AUTO 之间只隔 11，两个盒子会叠 17px，
@@ -1125,12 +1145,12 @@ class DockBarView(context: Context) : View(context) {
                     text.textAlign = Paint.Align.CENTER
                     text.textSize = 22f
                     text.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                    text.color = Skin.TEXT_SOFT
+                    text.color = DOCK_WHITE_SUB
                     canvas.drawText(quick.label.take(1), cx, cy + 7f, text)
                 }
                 key.startsWith("quick") -> {
                     // 空槽：一个「+」
-                    stroke.color = Skin.TEXT_SOFT
+                    stroke.color = DOCK_WHITE
                     stroke.strokeWidth = 2.4f
                     canvas.drawLine(cx - 12f, cy, cx + 12f, cy, stroke)
                     canvas.drawLine(cx, cy - 12f, cx, cy + 12f, stroke)
@@ -1148,46 +1168,127 @@ class DockBarView(context: Context) : View(context) {
      *
      * 内循环（`hvac.circulation == 0`）用强调色，外循环用弱色 —— 与旧版语义一致。
      */
+    /**
+     * 内外循环（ISO 汽车标准符号：侧面车身轮廓 + 循环气流箭头）。
+     *
+     * - 内循环（`hvac.circulation == 0`，强调色）：车舱内部 U 形回旋箭头；
+     * - 外循环（弱色）：从车头外部经前风挡进入车舱的箭头。
+     */
     private fun circulationGlyph(canvas: Canvas, cx: Float, cy: Float) {
         val inner = hvac?.circulation == 0
-        stroke.color = if (inner) Skin.ACCENT else Skin.TEXT_SOFT
-        stroke.strokeWidth = 2.6f
-        r.set(cx - 17f, cy - 14f, cx + 17f, cy + 14f)
-        canvas.drawArc(r, 30f, 140f, false, stroke)
-        canvas.drawArc(r, 210f, 140f, false, stroke)
-        // 箭头（向右上 / 向左下），与圆弧端头接上
-        val p = Path().apply {
-            moveTo(cx + 15f, cy - 3f)
-            lineTo(cx + 15f, cy - 11f)
-            lineTo(cx + 7f, cy - 11f)
+        stroke.color = if (inner) Skin.ACCENT else DOCK_WHITE
+        stroke.strokeWidth = 2.5f
+
+        // 车身侧面轮廓（车头朝左，简洁圆润，一眼认出是车）
+        val car = Path().apply {
+            // 车头底部 → 引擎盖 → 前风挡 → 车顶 → 后风挡 → 车尾 → 底盘
+            moveTo(cx - 21f, cy + 10f)
+            lineTo(cx - 21f, cy + 3f)
+            quadTo(cx - 21f, cy - 1f, cx - 15f, cy - 2f)
+            lineTo(cx - 7f, cy - 13f)
+            lineTo(cx + 10f, cy - 13f)
+            lineTo(cx + 19f, cy - 1f)
+            quadTo(cx + 21f, cy + 2f, cx + 21f, cy + 6f)
+            lineTo(cx + 21f, cy + 10f)
+            lineTo(cx - 21f, cy + 10f)
         }
-        canvas.drawPath(p, stroke)
-        val q = Path().apply {
-            moveTo(cx - 15f, cy + 3f)
-            lineTo(cx - 15f, cy + 11f)
-            lineTo(cx - 7f, cy + 11f)
+        canvas.drawPath(car, stroke)
+        // 前后轮简化弧点（强化车身识别度）
+        canvas.drawCircle(cx - 12f, cy + 12f, 3.2f, stroke)
+        canvas.drawCircle(cx + 12f, cy + 12f, 3.2f, stroke)
+
+        if (inner) {
+            // 车内回旋 U 形箭头（右 → 左上方 → 左下方回折）
+            val loop = Path().apply {
+                moveTo(cx - 4f, cy - 4f)
+                lineTo(cx + 6f, cy - 4f)
+                arcTo(
+                    cx + 2f, cy - 4f, cx + 11f, cy + 4f,
+                    -90f, 180f, false,
+                )
+                lineTo(cx - 6f, cy + 4f)
+            }
+            canvas.drawPath(loop, stroke)
+            // 左向箭头尖
+            val tip = Path().apply {
+                moveTo(cx - 2f, cy + 0.5f)
+                lineTo(cx - 7f, cy + 4f)
+                lineTo(cx - 2f, cy + 7.5f)
+            }
+            canvas.drawPath(tip, stroke)
+        } else {
+            // 外循环：气流从车头外侧越过前风挡进入车内
+            val air = Path().apply {
+                moveTo(cx - 22f, cy - 11f)
+                quadTo(cx - 13f, cy - 11f, cx - 9f, cy - 3f)
+                quadTo(cx - 6f, cy + 3f, cx + 8f, cy + 3f)
+            }
+            canvas.drawPath(air, stroke)
+            val tip = Path().apply {
+                moveTo(cx + 3.5f, cy - 0.5f)
+                lineTo(cx + 9f, cy + 3f)
+                lineTo(cx + 3.5f, cy + 6.5f)
+            }
+            canvas.drawPath(tip, stroke)
         }
-        canvas.drawPath(q, stroke)
     }
 
     /**
-     * 除霜：一个圆角矩形（风挡）+ 三条气流线。
+     * 除霜（ISO 汽车标准符号，前/后外形彻底区分）：
      *
-     * 后除霜的线是**竖直**的，前除霜带一点斜度（与旧版一致：前除霜气流朝外散）。
+     * - **前除霜**：扇形弧面前挡风玻璃 + 三条向上波浪热风箭头；
+     * - **后除霜**：标准矩形后挡风玻璃 + 三条穿过玻璃的向上波浪箭头。
      */
     private fun defrostGlyph(canvas: Canvas, cx: Float, cy: Float, front: Boolean) {
         val on = if (front) hvac?.defrostFront == true else hvac?.defrostRear == true
-        stroke.color = if (on) Skin.ACCENT else Skin.TEXT_SOFT
+        stroke.color = if (on) Skin.ACCENT else DOCK_WHITE
         stroke.strokeWidth = 2.4f
-        r.set(cx - 20f, cy - 19f, cx + 20f, cy + 4f)
-        canvas.drawRoundRect(r, 7f, 7f, stroke)
-        for (i in 0..2) {
-            val x0 = cx - 12f + i * 12f
-            if (front) {
-                canvas.drawLine(x0, cy + 8f, x0 - 3.5f, cy + 16f, stroke)
-            } else {
-                canvas.drawLine(x0, cy + 8f, x0, cy + 16f, stroke)
+
+        if (front) {
+            // 扇形前挡风：上宽弧 + 下窄弧 + 两侧斜边
+            val glass = Path().apply {
+                moveTo(cx - 13f, cy + 10f)
+                lineTo(cx - 21f, cy - 7f)
+                quadTo(cx, cy - 17f, cx + 21f, cy - 7f)
+                lineTo(cx + 13f, cy + 10f)
+                quadTo(cx, cy + 4f, cx - 13f, cy + 10f)
+                close()
             }
+            canvas.drawPath(glass, stroke)
+            // 三条向上波浪热风箭头（从下沿穿过风挡向上）
+            drawHeatWaves(canvas, cx, cy + 14f, cy - 5f, spacing = 9.5f)
+        } else {
+            // 标准矩形后挡风（圆角 3px）
+            r.set(cx - 19f, cy - 10f, cx + 19f, cy + 11f)
+            canvas.drawRoundRect(r, 3f, 3f, stroke)
+            // 三条穿过矩形的向上波浪热风箭头
+            drawHeatWaves(canvas, cx, cy + 16f, cy - 15f, spacing = 10f)
+        }
+    }
+
+    /** 绘制三条向上波浪热风箭头（[yBottom] → [yTop]）。 */
+    private fun drawHeatWaves(
+        canvas: Canvas,
+        cx: Float,
+        yBottom: Float,
+        yTop: Float,
+        spacing: Float,
+    ) {
+        val mid = (yBottom + yTop) * 0.5f
+        for (i in -1..1) {
+            val x = cx + i * spacing
+            val wave = Path().apply {
+                moveTo(x, yBottom)
+                quadTo(x - 3f, (yBottom + mid) * 0.5f, x, mid)
+                quadTo(x + 3f, (mid + yTop) * 0.5f, x, yTop)
+            }
+            canvas.drawPath(wave, stroke)
+            val arrow = Path().apply {
+                moveTo(x - 3.2f, yTop + 3.6f)
+                lineTo(x, yTop - 0.5f)
+                lineTo(x + 3.2f, yTop + 3.6f)
+            }
+            canvas.drawPath(arrow, stroke)
         }
     }
 
@@ -2075,6 +2176,10 @@ class DockBarView(context: Context) : View(context) {
             NavSlotBarView.refreshAll(context)
             com.cardesk.launcher.core.dock.GlobalDockService.refreshCornerRadius()
         }
+
+        private const val DOCK_WHITE = 0xFFFFFFFF.toInt()
+        private const val DOCK_WHITE_SUB = 0xCCFFFFFF.toInt()
+        private const val DOCK_DIVIDER = 0x48FFFFFF
 
     }
 }
