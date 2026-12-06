@@ -538,8 +538,8 @@ class DrawerPage(context: Context, private val pal: Palette) : FrameLayout(conte
             } catch (_: Exception) {
                 null
             }
-            val mono = monochromeIcon(icon, pal.accent)
-            LoadedApp(info = info, display = display, enabled = enabled, icon = icon, mono = mono)
+            // 直接使用应用原始彩色图标，不再做青色单色化（提高各应用辨识度并省去逐像素转换开销）。
+            LoadedApp(info = info, display = display, enabled = enabled, icon = icon, mono = null)
         }
     }
 
@@ -600,21 +600,17 @@ class DrawerPage(context: Context, private val pal: Palette) : FrameLayout(conte
                 }
             }
             val iv = ImageView(context)
-            val icon = app.icon
-            val mono = app.mono
-            if (mono != null) {
-                // 位图里已经烤进了 14px 内边距，所以 View 不再留 padding。
-                iv.setImageBitmap(mono)
-                iv.setPadding(0, 0, 0, 0)
-            } else {
-                iv.setImageDrawable(icon)
-                iv.setPadding(ICON_PAD, ICON_PAD, ICON_PAD, ICON_PAD)
-            }
-            // 已禁用：图标压暗，和可用应用区分开（两种图标都要压）。
+            iv.setImageDrawable(app.icon)
+            iv.setPadding(0, 0, 0, 0)
+            // 已禁用：图标压暗，和可用应用区分开。
             if (!enabled) iv.alpha = 0.35f
-            // 图标底板 88×88 圆角 22，浅青 12% —— 画板里是一块很淡的青底。
             iv.scaleType = ImageView.ScaleType.FIT_CENTER
-            iv.background = Ui.round(tint(Skin.ACCENT, 0x1E), 22f)
+            iv.outlineProvider = object : android.view.ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: android.graphics.Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height, 20f)
+                }
+            }
+            iv.clipToOutline = true
             // 名称列 246 宽（画板量出），16px、单行省略；放不下的长名字才截断。
             val column = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
