@@ -1,16 +1,16 @@
 {
   "schema": 1,
   "channel": "stable",
-  "version": "2.0.2",
-  "versionCode": 4388,
-  "tag": "v2.0.2",
-  "name": "CarDesk 4388 / 2.0.2（正式版）",
-  "notes": "Cardesk 交流反馈群：170220182\n\n1. 全新升级更名为「LynkScape 桌面」并启用极光视界全新应用图标（包名不变，支持直接覆盖升级）\n2. 应用抽屉恢复显示应用原始彩色图标，辨识度更高、加载更快\n3. Dock 栏全面升级：纯白图标文字、音乐控件两端细竖分割线、默认隐藏 A/C/AUTO/前后除霜（可在自定义顺序中自由增删）、重绘汽车 ISO 标准内外循环/前后除霜图标\n4. 空调弹窗移除冗余模式按钮并整体上移，改为原车同款三区吹风示意图，点击上/中/下风道自由组合全部 7 种出风模式\n5. 顶部状态栏支持 7 项显示自定义（时间/天气/位置/油量/蓝牙/WiFi热点/信号），「Dock 与导航栏」设置页重排为清晰的双栏卡片布局\n6. 桌面快捷应用与快捷车控卡片支持原地长按进入自定义编辑面板；新增「歌词时间微调」并修复 LRC 偏移解析\n7. 修复画中画模式下 QQ 音乐等音乐软件无法全屏打开，及 360 退出/承载面重建后画中画黑屏唤醒滞留问题",
-  "publishedAt": "2026-12-06T04:33:04Z",
+  "version": "2.0.3",
+  "versionCode": 4389,
+  "tag": "v2.0.3",
+  "name": "CarDesk 4389 / 2.0.3（正式版）",
+  "notes": "Cardesk 交流反馈群：170220182\n\n1. 修复切换日夜模式导致画中画黑屏的问题（换肤时原地保留画中画承载面不离窗）；\n2. 统一设置页与桌面卡片文字高对比度配色：日间模式纯黑、夜间模式纯白，解决灰色字体在部分场景下不易看清的问题。",
+  "publishedAt": "2026-12-06T06:14:35Z",
   "apk": {
-    "name": "CarDesk-platform-ecarx-cardesk-4388.apk",
-    "url": "cardesk/CarDesk-platform-ecarx-cardesk-4388.apk",
-    "size": 1712665,
-    "sha256": "279d783ce3ed58854a54722adf1fcbb81a3e6529110f352149015f427b8dabc9"
+    "name": "CarDesk-platform-ecarx-cardesk-4389.apk",
+    "url": "cardesk/CarDesk-platform-ecarx-cardesk-4389.apk",
+    "size": 1714065,
+    "sha256": "17376b5ab1daba6e1a9e8ed2e56286054fb2790e862547214cf1cf228fde4134"
   }
 }
