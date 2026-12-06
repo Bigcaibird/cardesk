@@ -1614,9 +1614,52 @@ class LauncherView(context: Context) : FrameLayout(context) {
         //
         // **顺序不能反**：必须先「摘」再「释放」——
         // 先释放的话承载内容就没了，摘不出来，高德会被重启一遍（老毛病）。
-        val carried = carryOutPipSurfaces()
-        releasePipSurfaces("重建前")
-        content.removeAllViews()
+        // 原地换肤：保留 pageHost 与 navPage 全程 attached，避免把 ActivityView 从窗口摘除。
+        //
+        // 实测（AVD 5572）：以前走 `carryOutPipSurfaces()` + `content.removeAllViews()` 会把
+        // `ActivityView` 临时从窗口摘下再挂回，`SurfaceView.onDetachedFromWindow()` 同步触发
+        // `surfaceDestroyed`，虚拟屏短暂切 OFF → ON（~110ms），高德 `MainMapActivity` 走完
+        // `onStop -> onStart -> onResume` 后 `MapSurfaceView` 不再重建，画中画直接永久黑屏。
+        //
+        // 现在只在首次构建时新建 pageHost / navPage；后续换肤（applyTheme）直接复用已有
+        // pageHost 与 navPage，原地重绘非画中画 UI，两路 PipSurface 与 ActivityView 全程不离窗。
+        val preserveNavPage = ::pageHost.isInitialized &&
+            ::navPage.isInitialized &&
+            pageHost.parent === content &&
+            navPage.parent === pageHost
+        val carried = if (preserveNavPage) {
+            // 双画关闭时仍按策略释放副画，避免后台泄漏。
+            if (
+                com.cardesk.launcher.core.PipRebuildPolicy.secondaryAction(
+                    navPage.pipSecondary.hasContent,
+                    prefs.dualPip,
+                    prefs.pip2App,
+                ) == com.cardesk.launcher.core.PipRebuildPolicy.Action.RELEASE &&
+                navPage.pipSecondary.hasContent
+            ) {
+                navPage.pipSecondary.release("换肤清理副画")
+            }
+            val preserveFullscreenPip = pipFullscreen && navPage.pip.parent === content
+            for (i in content.childCount - 1 downTo 0) {
+                val child = content.getChildAt(i)
+                if (child === pageHost) continue
+                if (preserveFullscreenPip && child === navPage.pip) continue
+                content.removeViewAt(i)
+            }
+            navSplitInFullscreen = null
+            for (i in pageHost.childCount - 1 downTo 0) {
+                val child = pageHost.getChildAt(i)
+                if (child === navPage) continue
+                pageHost.removeViewAt(i)
+            }
+            CarriedPips(null, null)
+        } else {
+            val c = carryOutPipSurfaces()
+            releasePipSurfaces("重建前")
+            content.removeAllViews()
+            navSplitInFullscreen = null
+            c
+        }
 
         // 这一轮把 content 整个重建了，上面挂着的浮层（设置 / 空调 / 抽屉 / 槽位编辑 /
         // 最近任务…也一并被摘掉了 —— 引用必须一起清掉。
@@ -1648,8 +1691,10 @@ class LauncherView(context: Context) : FrameLayout(context) {
         closingOverlays.clear()
 
         // 页面层（满屏，含状态栏/底栏区域，activity_main 的各个 canvas）
-        pageHost = FrameLayout(context)
-        content.addView(pageHost, Ui.frame(Design.W.toInt(), Design.H.toInt()))
+        if (!preserveNavPage) {
+            pageHost = FrameLayout(context)
+            content.addView(pageHost, Ui.frame(Design.W.toInt(), Design.H.toInt()))
+        }
 
         val wallpaper = { index: Int ->
             applyWallpaper(index)
@@ -1747,76 +1792,81 @@ class LauncherView(context: Context) : FrameLayout(context) {
         }
         // 导航页（navCanvas / desktopNavPage）：左地图卡（承载画中画）+ 右组合卡（胎压/音乐）
         mark("build:scenePage")
-        navPage = NavPage(context, pal).apply {
-            // 双画 / 全屏态同步
-            syncPipState(prefs.dualPip, pipFullscreen)
-            onPlayToggle = { MusicController.get().playPause("导航页媒体卡"); refresh() }
-            onPrev = { MusicController.get().previous() }
-            onNext = { MusicController.get().next() }
-            // 组合页：弹层**盖在音乐卡上**（用户第10条）。
-            onSource = { openSourceMenu(navPage.musicCardRect, SourceMenuLayer.Placement.OVER) }
-            // 第195轮：**收藏** / **播放模式**两个按钮。
-            //
-            // 下发失败（播放器不支持 / 通道不通）时返回 false —— 这时**不**改界面，
-            // 免得出现「界面显示已收藏，播放器其实没收藏」的错位。
-            onFavoriteToggle = {
-                val ok = MusicController.get().toggleFavorite()
-                if (!ok) toast("当前播放器不支持收藏")
-                refresh()
+        if (preserveNavPage) {
+            navPage.applyTheme(pal)
+            navPage.syncPipState(prefs.dualPip, pipFullscreen)
+        } else {
+            navPage = NavPage(context, pal).apply {
+                // 双画 / 全屏态同步
+                syncPipState(prefs.dualPip, pipFullscreen)
+                onPlayToggle = { MusicController.get().playPause("导航页媒体卡"); refresh() }
+                onPrev = { MusicController.get().previous() }
+                onNext = { MusicController.get().next() }
+                // 组合页：弹层**盖在音乐卡上**（用户第10条）。
+                onSource = { openSourceMenu(navPage.musicCardRect, SourceMenuLayer.Placement.OVER) }
+                // 第195轮：**收藏** / **播放模式**两个按钮。
+                //
+                // 下发失败（播放器不支持 / 通道不通）时返回 false —— 这时**不**改界面，
+                // 免得出现「界面显示已收藏，播放器其实没收藏」的错位。
+                onFavoriteToggle = {
+                    val ok = MusicController.get().toggleFavorite()
+                    if (!ok) toast("当前播放器不支持收藏")
+                    refresh()
+                }
+                onPlayModeToggle = {
+                    val ok = MusicController.get().cyclePlayMode()
+                    if (!ok) toast("当前播放器不支持切换播放模式")
+                    refresh()
+                }
+                // 第148轮：**点音乐卡上的封面图** = 切换「歌曲图片当卡片背景」。
+                //
+                // 桌面不是普通 Activity，点完必须立刻给一句话反馈 ——
+                // 关掉背景后卡片只是变成纯色，不说的话用户会以为「点了没反应」。
+                onCoverBackdropToggled = { enabled ->
+                    toast(if (enabled) "封面背景已开启" else "封面背景已关闭")
+                }
+                onPipFullscreen = { togglePipFullscreen() }
+                onSplitToggle = { togglePipFullscreen() }
+                pip.onOpenFullscreen = { pkg -> openAppFullscreen(pkg) }
+                // 副画的降级卡片同样走全屏打开
+                pipSecondary.onOpenFullscreen = { pkg -> openAppFullscreen(pkg) }
+                // 占位可点 → 打开画中画应用选择器（可点）
+                pip.onPickApp = { showPipPicker(false) }
+                pipSecondary.onPickApp = { showPipPicker(true) }
+                // 副画的承载应用**真的启动落地**之后，把焦点回收给主画。
+                //
+                // Android 9 全局只有一个 resumed 槽：副画这条 `startActivity` 一落地，
+                // 焦点就跑到副画的虚拟屏上，主画的地图立刻 `onPause`（地图销毁渲染面 →
+                // 黑/白屏）。主画必须在这之后补一次 `setFocusedStack` 把自己抢回来。
+                // 启动是异步的（等 surface 就绪），所以只能挂回调，不能靠固定延迟猜。
+                pipSecondary.onHostAppLaunched = { pip.reclaimFocus("副画启动后") }
+                // 画中画上方三个点
+                // 单击 → 左右换位并保存；长按 → 打开画中画应用选择器。
+                onPipSwapSides = { navPage.toggleSidesSwapped() }
+                onPipPickApp = { showPipPicker(false) }
+                onPipSecondaryPickApp = { showPipPicker(true) }
             }
-            onPlayModeToggle = {
-                val ok = MusicController.get().cyclePlayMode()
-                if (!ok) toast("当前播放器不支持切换播放模式")
-                refresh()
-            }
-            // 第148轮：**点音乐卡上的封面图** = 切换「歌曲图片当卡片背景」。
+            // 第139轮：把换肤前**摘出来**的承载面交给新的承载面。
             //
-            // 桌面不是普通 Activity，点完必须立刻给一句话反馈 ——
-            // 关掉背景后卡片只是变成纯色，不说的话用户会以为「点了没反应」。
-            onCoverBackdropToggled = { enabled ->
-                toast(if (enabled) "封面背景已开启" else "封面背景已关闭")
+            // 这一步做完，承载应用（高德）的 task 一直挂在**原来那个 VirtualDisplay** 上
+            // —— 它既不会被搬到主屏抢屏，也不会被重启一遍。
+            // 交给新承载面之后，末尾的 `refreshPip()` 会看到「这个包名已经承载着」→ 直接复用，
+            // 不会再走一遍「新建 VirtualDisplay + 重新启动应用」。
+            carried.main?.let { carried ->
+                navPage.pip.adoptContent(carried.view, carried.pkg, carried.host)
             }
-            onPipFullscreen = { togglePipFullscreen() }
-            onSplitToggle = { togglePipFullscreen() }
-            pip.onOpenFullscreen = { pkg -> openAppFullscreen(pkg) }
-            // 副画的降级卡片同样走全屏打开
-            pipSecondary.onOpenFullscreen = { pkg -> openAppFullscreen(pkg) }
-            // 占位可点 → 打开画中画应用选择器（可点）
-            pip.onPickApp = { showPipPicker(false) }
-            pipSecondary.onPickApp = { showPipPicker(true) }
-            // 副画的承载应用**真的启动落地**之后，把焦点回收给主画。
-            //
-            // Android 9 全局只有一个 resumed 槽：副画这条 `startActivity` 一落地，
-            // 焦点就跑到副画的虚拟屏上，主画的地图立刻 `onPause`（地图销毁渲染面 →
-            // 黑/白屏）。主画必须在这之后补一次 `setFocusedStack` 把自己抢回来。
-            // 启动是异步的（等 surface 就绪），所以只能挂回调，不能靠固定延迟猜。
-            pipSecondary.onHostAppLaunched = { pip.reclaimFocus("副画启动后") }
-            // 画中画上方三个点
-            // 单击 → 左右换位并保存；长按 → 打开画中画应用选择器。
-            onPipSwapSides = { navPage.toggleSidesSwapped() }
-            onPipPickApp = { showPipPicker(false) }
-            onPipSecondaryPickApp = { showPipPicker(true) }
+            carried.secondary?.let { carried ->
+                navPage.pipSecondary.adoptContent(carried.view, carried.pkg, carried.host)
+            }
+            // BUG-20261202-02（验收阻断项 1）：换肤 / 切日夜会 new 出一整套新的 [PipSurface]，
+            // 它的「外部覆盖层状态」是空的。如果这一刻 **360 正开着**：
+            //   · 看门狗不会被拦住（覆盖层期间照常采样自愈 → 干扰倒车影像、提前耗尽自愈配额）；
+            //   · 360 退出时也认不出「真退出」（wasOn=null），不会补唤醒。
+            // 所以重建后把当前 360 状态同步过去（只补状态，不排唤醒 —— 重建本身不该抢焦点）。
+            val camera360On = runCatching { VehicleController.is360On }.getOrDefault(false)
+            navPage.pip.adoptExternalOverlayState(camera360On)
+            navPage.pipSecondary.adoptExternalOverlayState(camera360On)
         }
-        // 第139轮：把换肤前**摘出来**的承载面交给新的承载面。
-        //
-        // 这一步做完，承载应用（高德）的 task 一直挂在**原来那个 VirtualDisplay** 上
-        // —— 它既不会被搬到主屏抢屏，也不会被重启一遍。
-        // 交给新承载面之后，末尾的 `refreshPip()` 会看到「这个包名已经承载着」→ 直接复用，
-        // 不会再走一遍「新建 VirtualDisplay + 重新启动应用」。
-        carried.main?.let { carried ->
-            navPage.pip.adoptContent(carried.view, carried.pkg, carried.host)
-        }
-        carried.secondary?.let { carried ->
-            navPage.pipSecondary.adoptContent(carried.view, carried.pkg, carried.host)
-        }
-        // BUG-20261202-02（验收阻断项 1）：换肤 / 切日夜会 new 出一整套新的 [PipSurface]，
-        // 它的「外部覆盖层状态」是空的。如果这一刻 **360 正开着**：
-        //   · 看门狗不会被拦住（覆盖层期间照常采样自愈 → 干扰倒车影像、提前耗尽自愈配额）；
-        //   · 360 退出时也认不出「真退出」（wasOn=null），不会补唤醒。
-        // 所以重建后把当前 360 状态同步过去（只补状态，不排唤醒 —— 重建本身不该抢焦点）。
-        val camera360On = runCatching { VehicleController.is360On }.getOrDefault(false)
-        navPage.pip.adoptExternalOverlayState(camera360On)
-        navPage.pipSecondary.adoptExternalOverlayState(camera360On)
         // 抽屉是**浮层**，不是整页
         mark("build:navPage")
         // 第191轮：抽屉页**按需构造**（见 [ensureDrawerPage]）。
@@ -1830,8 +1880,12 @@ class LauncherView(context: Context) : FrameLayout(context) {
         if (::drawerPage.isInitialized) {
             drawerPage = createDrawerPage()
         }
-        pageHost.addView(scenePage, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        pageHost.addView(navPage, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        if (preserveNavPage) {
+            pageHost.addView(scenePage, 0, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        } else {
+            pageHost.addView(scenePage, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+            pageHost.addView(navPage, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        }
 
         // 右侧页面指示器（view_page_dots：3 个点）
         dots = PageDotsView(context).apply {
@@ -2165,18 +2219,18 @@ class LauncherView(context: Context) : FrameLayout(context) {
         navPage.syncPipState(prefs.dualPip, true)
         // 全屏：画中画铺满整块画布（不留白）
         navPage.applyPipContentInset(true)
-        // **必须先从原父容器摘出来** ——
-        // `ViewGroup.addView` 在 child 已有 parent 时会抛
-        // `IllegalStateException("The specified child already has a parent")`，
-        // 直接崩桌面（模拟器实测：`LauncherView.togglePipFullscreen` → addViewInner）。
-        (navPage.pip.parent as? android.view.ViewGroup)?.removeView(navPage.pip)
-        content.addView(
-            navPage.pip,
-            // 第201轮：高度只铺到 Dock 顶边（968），不再用整块 1080 画布 ——
-            // 否则底部 112px 正好压在 Dock 底下，高德全屏时那一截永远看不到
-            // （用户反馈「切全屏没避让 Dock」）。
-            Ui.frame(Design.W.toInt(), DOCK_TOP_Y, Gravity.TOP or Gravity.START),
-        )
+        // **已经在 content 里时不要 removeView + addView**，否则 ActivityView 会触发
+        // surfaceDestroyed 导致全屏态换肤时虚拟屏短暂 OFF → 黑屏。
+        if (navPage.pip.parent !== content) {
+            (navPage.pip.parent as? android.view.ViewGroup)?.removeView(navPage.pip)
+            content.addView(
+                navPage.pip,
+                // 第201轮：高度只铺到 Dock 顶边（968），不再用整块 1080 画布 ——
+                // 否则底部 112px 正好压在 Dock 底下，高德全屏时那一截永远看不到
+                // （用户反馈「切全屏没避让 Dock」）。
+                Ui.frame(Design.W.toInt(), DOCK_TOP_Y, Gravity.TOP or Gravity.START),
+            )
+        }
         content.bringChildToFront(navPage.pip)
         // 玻璃条一起提到最上层 —— 全屏时它就是「还原」按钮
         // （全屏时 navSplit 可见、点击还原）。

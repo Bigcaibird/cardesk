@@ -211,11 +211,9 @@ class NavCoverBackdropDayModeTest {
     fun 日间模式下组合卡的次要文字也是深的() {
         val nav = navOf(night = false)
 
-        // 第242轮：歌手这一档在卡面上落到 palette 的**第三档**（`textFaint`）——
-        // 产品里由 `artistText = Ui.text(..., cardPal.textFaint)` 直接决定。
         assertEquals(
-            "歌手那一档应该是日间 palette 的 textFaint",
-            Palettes.day.textFaint,
+            "日间次要文字色应统一为纯黑 #FF000000",
+            0xFF000000.toInt(),
             nav.cardArtistColor,
         )
         val l = CoverBackdrop.relativeLuminance(nav.cardArtistColor and 0xFFFFFF)
@@ -251,11 +249,10 @@ class NavCoverBackdropDayModeTest {
         nav.giveCardSize()
         nav.artwork = 双色封面()
 
-        // 下限必须由**真正压在封面上的最弱那档文字**（日间 textDim）反推。
+        // 下限必须由**真正压在封面上的最弱那档文字**（日间纯黑 #FF000000）反推。
         assertEquals(
-            "亮度区间不是由实际渲染的最弱文字色反推的 —— " +
-                "日间要是用了 textFaint，下限就会回到 0.9743，封面又没了",
-            CoverBackdrop.minBackgroundLuminance(Palettes.day.textDim),
+            "亮度区间应由日间纯黑文字反推",
+            CoverBackdrop.minBackgroundLuminance(0xFF000000.toInt()),
             nav.coverBackdropLayer.currentToneRange[0],
             1e-9,
         )
@@ -321,14 +318,13 @@ class NavCoverBackdropDayModeTest {
     fun 夜间模式下组合卡的文字没变() {
         val nav = navOf(night = true)
         assertEquals(
-            "夜间文字色应该还是夜间那档",
-            Palettes.night.text,
+            "夜间文字色应统一为纯白 #FFFFFFFF",
+            0xFFFFFFFF.toInt(),
             nav.cardTextColor,
         )
-        // 第242轮：歌手这一档跟着 palette 的第三档走（夜间 `textFaint` = `#6B7885`）。
         assertEquals(
-            "夜间次要文字色应该是夜间 palette 的 textFaint",
-            Palettes.night.textFaint,
+            "夜间次要文字色应统一为纯白 #FFFFFFFF",
+            0xFFFFFFFF.toInt(),
             nav.cardArtistColor,
         )
     }
@@ -349,14 +345,14 @@ class NavCoverBackdropDayModeTest {
             1e-9,
         )
         assertEquals(
-            "夜间区间上限（最弱那档 textFaint 反推）不能变",
-            CoverBackdrop.maxBackgroundLuminance(Palettes.night.textFaint),
+            "夜间区间上限（纯白文字反推）",
+            CoverBackdrop.maxBackgroundLuminance(0xFFFFFFFF.toInt()),
             night.coverBackdropLayer.currentToneRange[1],
             1e-9,
         )
         assertTrue(
             "日夜两套区间本来就不同（一个是上限、一个是下限），别拿它们直接比",
-            day.coverBackdropLayer.currentToneRange[0] > 0.2 &&
+            day.coverBackdropLayer.currentToneRange[0] > 0.05 &&
                 day.coverBackdropLayer.currentToneRange[1] == 1.0,
         )
     }
