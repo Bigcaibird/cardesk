@@ -550,7 +550,28 @@ class SettingsOverlay(
         OverlayAnim.close(panesContainer ?: panelView, scrimView, resetOnEnd = false, onEnd = onEnd)
     }
 
+    /**
+     * 设置页文字高对比度修正：
+     * - 夜间模式：灰色辅助字统一提亮为纯白 `#FFFFFFFF`；
+     * - 日间模式：主文字与灰色辅助字统一改为纯黑 `#FF000000`。
+     */
+    private fun withHighContrastText(source: Palette): Palette =
+        if (source.night) {
+            source.copy(
+                textDim = 0xFFFFFFFF.toInt(),
+                textFaint = 0xFFFFFFFF.toInt(),
+            )
+        } else {
+            val black = 0xFF000000.toInt()
+            source.copy(
+                text = black,
+                textDim = black,
+                textFaint = black,
+            )
+        }
+
     init {
+        pal = withHighContrastText(pal)
         build()
     }
 
@@ -782,7 +803,7 @@ class SettingsOverlay(
 
     /** 拖动「设置与通用弹窗透明度」滑杆时，实时刷新设置页两块主面板的不透明度。 */
     fun refreshOpacity(newPal: Palette) {
-        pal = newPal
+        pal = withHighContrastText(newPal)
         navPanelView?.background = GlassDrawable(PANEL_RADIUS, pal.surfaceStrong, Skin.GLASS_STROKE, true, true)
         contentPanelView?.background = GlassDrawable(PANEL_RADIUS, pal.surfaceStrong, Skin.GLASS_STROKE, true, true)
         closeButtonView?.background = Ui.round(pal.surfaceStrong, ROW_RADIUS, 1f, Skin.GLASS_STROKE)
@@ -1143,7 +1164,7 @@ class SettingsOverlay(
             Ui.text(context, label, 16f, pal.textDim).apply { gravity = Gravity.CENTER_VERTICAL },
             FrameLayout.LayoutParams(-1, -1),
         )
-        val readout = Ui.text(context, value, 16f, valueColor ?: if (ok) pal.ok else Skin.TEXT_SOFT).apply {
+        val readout = Ui.text(context, value, 16f, valueColor ?: if (ok) pal.ok else pal.textDim).apply {
             gravity = Gravity.CENTER_VERTICAL or Gravity.END
         }
         holder.addView(

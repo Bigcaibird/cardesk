@@ -48,8 +48,10 @@ class SettingsPanelView(
         }
         addView(card, Ui.frame(1240, 840, Gravity.CENTER))
 
+        val secondaryText = if (pal.night) 0xFFFFFFFF.toInt() else 0xFF000000.toInt()
+        val primaryText = if (pal.night) pal.text else 0xFF000000.toInt()
         val header = Cards.row(context)
-        header.addView(Ui.text(context, "设置", 44f, pal.text, bold = true))
+        header.addView(Ui.text(context, "设置", 44f, primaryText, bold = true))
         header.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
         val close = ChipButton.make(context, pal, "关闭").apply { setOnClickListener { close() } }
         header.addView(close, LinearLayout.LayoutParams(130, 62))
@@ -57,7 +59,7 @@ class SettingsPanelView(
 
         card.addView(Cards.gap(context, 28))
 
-        card.addView(Ui.text(context, "外观模式", 24f, pal.textDim))
+        card.addView(Ui.text(context, "外观模式", 24f, secondaryText))
         card.addView(Cards.gap(context, 12))
         card.addView(
             chipRow(
@@ -70,7 +72,7 @@ class SettingsPanelView(
         )
 
         card.addView(Cards.gap(context, 24))
-        card.addView(Ui.text(context, "壁纸", 24f, pal.textDim))
+        card.addView(Ui.text(context, "壁纸", 24f, secondaryText))
         card.addView(Cards.gap(context, 12))
         card.addView(
             chipRow(
@@ -83,7 +85,7 @@ class SettingsPanelView(
         )
 
         card.addView(Cards.gap(context, 24))
-        card.addView(Ui.text(context, "车辆数据源", 24f, pal.textDim))
+        card.addView(Ui.text(context, "车辆数据源", 24f, secondaryText))
         card.addView(Cards.gap(context, 12))
         card.addView(
             chipRow(
@@ -95,10 +97,10 @@ class SettingsPanelView(
             Ui.linear(-1, 68),
         )
         card.addView(Cards.gap(context, 12))
-        card.addView(Ui.text(context, "当前通道：$source", 20f, pal.textFaint))
+        card.addView(Ui.text(context, "当前通道：$source", 20f, secondaryText))
 
         card.addView(View(context), LinearLayout.LayoutParams(1, 0, 1f))
-        card.addView(Ui.text(context, "LynkScape 桌面", 20f, pal.textFaint))
+        card.addView(Ui.text(context, "LynkScape 桌面", 20f, secondaryText))
         card.addView(Cards.gap(context, 14))
         val reset = ChipButton.make(context, pal, "恢复默认设置").apply { setOnClickListener { onReset?.invoke() } }
         card.addView(reset, Ui.linear(-1, 68))

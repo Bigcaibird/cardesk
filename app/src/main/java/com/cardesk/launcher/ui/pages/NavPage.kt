@@ -63,7 +63,7 @@ import com.cardesk.launcher.ui.widget.MediaActionIcons
  *
  * 默认值 / 持久化键名见 `PipRatio`。
  */
-class NavPage(context: Context, private val pal: Palette) : FrameLayout(context) {
+class NavPage(context: Context, private var pal: Palette) : FrameLayout(context) {
 
     /**
      * 偏好存储。
@@ -102,7 +102,22 @@ class NavPage(context: Context, private val pal: Palette) : FrameLayout(context)
      * 夜间本来就是深底浅字，上面那套（三档 + 上限 0.0341）**原样保留**
      * → 夜间零退化（真机逐像素比对，见 REPORT-y153）。
      */
-    private val cardPal: Palette = if (pal.night) Palettes.night else Palettes.day
+    private val cardPal: Palette
+        get() = if (pal.night) {
+            val white = 0xFFFFFFFF.toInt()
+            Palettes.night.copy(
+                text = white,
+                textDim = white,
+                textFaint = white,
+            )
+        } else {
+            val black = 0xFF000000.toInt()
+            Palettes.day.copy(
+                text = black,
+                textDim = black,
+                textFaint = black,
+            )
+        }
 
     /**
      * 卡面上**最弱那档文字**的颜色 —— 背景亮度区间就是由它反推的。
@@ -975,12 +990,18 @@ class NavPage(context: Context, private val pal: Palette) : FrameLayout(context)
      *
      */
     val pipSecondary = PipSurface(context, pal)
-    private val secondaryDots by lazy { buildPipDots { this@NavPage.onPipSecondaryPickApp?.invoke() } }
+    private lateinit var pipDots: LinearLayout
+    private lateinit var secondaryDots: LinearLayout
 
     init {
         setBackgroundColor(0x00000000)
         pipSecondary.role = "副画"
         buildCombinedCard()
+        // 第229轮：这张卡在单画模式下宽度会跟着分隔条变 ——
+        // 注册在 init 里（而不是 buildCombinedCard），避免原地换肤时重复叠加监听器。
+        combinedCard.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            applyCombinedWidth(combinedCard.width)
+        }
         buildRow()
         buildPipDivider()
         buildNavSplit()
@@ -990,6 +1011,72 @@ class NavPage(context: Context, private val pal: Palette) : FrameLayout(context)
         applyPipContentInset(false)
         // 初始的左右互换状态（`MainActivity.applyDesktopSideOrder` 在布局前先摆一次）
         applySidesSwapped(sidesSwapped)
+    }
+
+    /**
+     * 原地切换日夜 / 主题配色 —— **绝不把 `NavPage`、`mapCard`、`pip`、`pipSecondary` 从窗口摘除**。
+     *
+     * 以前换肤走 `LauncherView.build()` 的整树 `removeAllViews()` + `detachContent()` / `adoptContent()`：
+     * `ActivityView` 离开窗口的瞬间 `SurfaceView.onDetachedFromWindow()` 同步触发 `surfaceDestroyed`，
+     * 虚拟屏短暂切 OFF 再切 ON（~110ms），高德 `MainMapActivity` 执行 `onStop -> onStart -> onResume`
+     * 后 `MapSurfaceView` 不再重建渲染面，画中画直接永久黑屏。
+     *
+     * 现在保持 `NavPage` 与两块 `PipSurface` 全程 attached，只原地重建非画中画装饰视图（组合卡、
+     * 空槽位、顶部三点、左侧分屏按钮、分隔条）并刷新 `PipSurface` 配色。
+     */
+    fun applyTheme(newPal: Palette) {
+        pal = newPal
+        mapCard.background = Skin.flat(com.cardesk.launcher.core.Shape.CARD)
+        applyCardStyle()
+
+        // 1. 组合卡（在 rightSlot 里，不动同级的 pipSecondary）
+        combinedCard.removeAllViews()
+        buildCombinedCard()
+        albumArtView.bitmap = artwork
+        coverNote.visibility = if (artwork == null) View.VISIBLE else View.GONE
+        syncCoverBackdropState()
+        refreshLyricWindow()
+        post { refreshProgress() }
+        if (combinedCard.width > 0) applyCombinedWidth(combinedCard.width)
+
+        // 2. mapCard 里的装饰层（保留 pip 不动）
+        emptySlot?.let { mapCard.removeView(it) }
+        val slot = buildEmptySlot()
+        emptySlot = slot
+        mapCard.addView(
+            slot,
+            LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER),
+        )
+        slot.visibility = View.GONE
+
+        if (::pipDots.isInitialized) mapCard.removeView(pipDots)
+        pipDots = buildPipDots()
+        mapCard.addView(pipDots, dotsParams())
+
+        if (::navSplit.isInitialized) {
+            (navSplit.parent as? android.view.ViewGroup)?.removeView(navSplit)
+        }
+        buildNavSplit()
+
+        // 3. rightSlot 里的副画三点（保留 pipSecondary 不动）
+        if (::secondaryDots.isInitialized) rightSlot.removeView(secondaryDots)
+        secondaryDots = buildPipDots { this@NavPage.onPipSecondaryPickApp?.invoke() }
+        rightSlot.addView(secondaryDots, dotsParams())
+
+        // 4. 分隔条
+        if (::pipDivider.isInitialized) removeView(pipDivider)
+        buildPipDivider()
+
+        // 5. 画中画窗头 / 占位原地换色
+        pip.applyPalette(newPal)
+        pipSecondary.applyPalette(newPal)
+
+        applyRatio()
+        applyDualLayout()
+        applyPipChrome()
+        applyPipContentInset(pipFullscreen)
+        applySidesSwapped(sidesSwapped)
+        syncEmptySlot()
     }
 
     /**
@@ -1120,6 +1207,7 @@ class NavPage(context: Context, private val pal: Palette) : FrameLayout(context)
         // mapCard2 = **副画承载面**（第二个）
         rightSlot.addView(combinedCard, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         rightSlot.addView(pipSecondary, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        secondaryDots = buildPipDots { this@NavPage.onPipSecondaryPickApp?.invoke() }
         rightSlot.addView(secondaryDots, dotsParams())
 
         // 地图卡内容：画中画 + 顶部 3 个圆点
@@ -1138,7 +1226,8 @@ class NavPage(context: Context, private val pal: Palette) : FrameLayout(context)
             LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER),
         )
         slot.visibility = View.GONE
-        mapCard.addView(buildPipDots(), dotsParams())
+        pipDots = buildPipDots()
+        mapCard.addView(pipDots, dotsParams())
 
         // 第148轮：把「封面作背景」的开关状态同步进背景层 + 封面图。
         //
@@ -1601,13 +1690,6 @@ class NavPage(context: Context, private val pal: Palette) : FrameLayout(context)
         applyActionVisibility()
         applyFavoriteState()
         applyPlayModeState()
-
-        // 第229轮：这张卡在单画模式下宽度会跟着分隔条变 ——
-        // 版式是按设计板 ~520 宽摆的绝对坐标，卡一窄就会「封面挤到歌名、进度条顶到边框」。
-        // 所以宽度一变就按档位重新摆一次（见 [applyCombinedWidth]）。
-        combinedCard.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            applyCombinedWidth(combinedCard.width)
-        }
     }
 
     /**

@@ -54,7 +54,7 @@ import kotlin.math.roundToInt
  * 触摸注入需要向 VirtualDisplay 发 `MotionEvent`，只有平台签名可用；
  * 降级模式下由 [onOpenFullscreen] 走全屏启动。
  */
-class PipSurface(context: Context, private val pal: Palette) : FrameLayout(context) {
+class PipSurface(context: Context, private var pal: Palette) : FrameLayout(context) {
 
     /**
      * 本承载面的角色（`主画` / `副画`），只用于日志区分。
@@ -703,6 +703,16 @@ class PipSurface(context: Context, private val pal: Palette) : FrameLayout(conte
             "text" to text,
             "role" to role,
         )
+    }
+
+    /**
+     * 原地刷新主题配色（不摘除承载面 / 不触发 `SurfaceView.onDetachedFromWindow`）。
+     */
+    fun applyPalette(newPal: Palette) {
+        pal = newPal
+        header.invalidate()
+        placeholder.invalidate()
+        invalidate()
     }
 
     /** 查应用显示名（查不到就退回包名）。 */

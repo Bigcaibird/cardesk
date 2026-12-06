@@ -85,6 +85,15 @@ private const val CAR3D_CLIP_RIGHT = 0.785f
 
 class ScenePage(context: Context) : View(context) {
 
+    /**
+     * 桌面卡片高对比度文字色：
+     * - 夜间模式：纯白 `#FFFFFFFF`；
+     * - 日间模式：纯黑 `#FF000000`。
+     * 避免浅灰/深灰文字在毛玻璃或强光下辨识度不足。
+     */
+    private val cardTextInk: Int
+        get() = if (Skin.isNight) 0xFFFFFFFF.toInt() else 0xFF000000.toInt()
+
     var onOpenVehicle: (() -> Unit)? = null
     var onOpenNav: (() -> Unit)? = null
     var onOpenPhone: (() -> Unit)? = null
@@ -1070,7 +1079,7 @@ class ScenePage(context: Context) : View(context) {
         text.typeface = Typeface.DEFAULT
         // 第189轮：标题字号 22 → 24（[TRIP_TITLE_SP]）。
         text.textSize = TRIP_TITLE_SP
-        text.color = Skin.TEXT_DIM
+        text.color = cardTextInk
         canvas.drawText("行程", leftX, rect.top + TRIP_TITLE_BASE, text)
 
         // 第244轮（用户反馈「留白太多，时长和总里程可以往右一点」）：
@@ -1122,7 +1131,7 @@ class ScenePage(context: Context) : View(context) {
         text.typeface = Typeface.DEFAULT
         // 第189轮：和行程卡同一档字号（两个卡在底排并排，字号不一致会很扎眼）。
         text.textSize = TRIP_TITLE_SP
-        text.color = Skin.TEXT_DIM
+        text.color = cardTextInk
         canvas.drawText("车门车窗", leftX, rect.top + TRIP_TITLE_BASE, text)
 
         val doors = i?.doorsClosed
@@ -1566,7 +1575,7 @@ class ScenePage(context: Context) : View(context) {
         text.textAlign = Paint.Align.LEFT
         text.typeface = Typeface.DEFAULT
         text.textSize = LYRIC_FAR_SIZE
-        text.color = Skin.TEXT_DIM
+        text.color = cardTextInk
     }
 
     /**
@@ -1671,7 +1680,7 @@ class ScenePage(context: Context) : View(context) {
         drawGuideIcon(canvas, guide.icon, iconCx, iconCy)
 
         // —— 行1 右：距离（70px）+ 单位（24px，间距 6）——
-        text.color = Skin.TEXT
+        text.color = cardTextInk
         text.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         text.textSize = 70f
         text.textAlign = Paint.Align.LEFT
@@ -1680,7 +1689,7 @@ class ScenePage(context: Context) : View(context) {
         val distW = text.measureText(guide.segmentText)
         text.typeface = Typeface.DEFAULT
         text.textSize = 24f
-        text.color = Skin.TEXT_SOFT
+        text.color = cardTextInk
         canvas.drawText(guide.segmentUnit, tx + distW + 6f, rowTop + 62f, text)
         val unitW = text.measureText(guide.segmentUnit)
 
@@ -1697,7 +1706,7 @@ class ScenePage(context: Context) : View(context) {
 
         // —— 行1 右下：道路（24px，marginTop 6）——
         text.textSize = 24f
-        text.color = Skin.TEXT
+        text.color = cardTextInk
         canvas.drawText(guide.road, tx, rowTop + 70f + 6f + 24f, text)
 
         // —— 行2：车道线 chip（最多 8 条）——
@@ -1737,33 +1746,33 @@ class ScenePage(context: Context) : View(context) {
         val ls = labelSize * fit
         val vs = valueSize * fit
         text.textSize = ls
-        text.color = Skin.TEXT_DIM
+        text.color = cardTextInk
         text.textAlign = Paint.Align.LEFT
         canvas.drawText(dimLabel, x + pad, bottomBaseline, text)
         var cx2 = x + pad + text.measureText(dimLabel)
         text.textSize = vs
-        text.color = Skin.TEXT
+        text.color = cardTextInk
         canvas.drawText(guide.remainKm, cx2, bottomBaseline, text)
         cx2 += text.measureText(guide.remainKm)
         text.textSize = ls
-        text.color = Skin.TEXT_DIM
+        text.color = cardTextInk
         canvas.drawText(midLabel, cx2, bottomBaseline, text)
         cx2 += text.measureText(midLabel)
         text.textSize = vs
-        text.color = Skin.TEXT
+        text.color = cardTextInk
         canvas.drawText(guide.remainTime, cx2, bottomBaseline, text)
 
         // 右侧 ETA：时间 + 「到达」，右对齐（分段着色）
         if (guide.etaTime.isNotEmpty()) {
             val suffix = NavGuideText.ETA_SUFFIX
             text.textSize = etaSuffixSize * fit
-            text.color = Skin.TEXT_DIM
+            text.color = cardTextInk
             text.textAlign = Paint.Align.RIGHT
             canvas.drawText(suffix, x + w - pad, bottomBaseline, text)
             text.textAlign = Paint.Align.LEFT
             val suffixW = text.measureText(suffix)
             text.textSize = etaTimeSize * fit
-            text.color = Skin.TEXT
+            text.color = cardTextInk
             text.textAlign = Paint.Align.RIGHT
             canvas.drawText(guide.etaTime, x + w - pad - suffixW, bottomBaseline, text)
             text.textAlign = Paint.Align.LEFT
@@ -1824,12 +1833,12 @@ class ScenePage(context: Context) : View(context) {
         val tx = x + pad + 88f + 22f
         text.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         text.textSize = 34f
-        text.color = Skin.TEXT
+        text.color = cardTextInk
         text.textAlign = Paint.Align.LEFT
         canvas.drawText(fitCruiseText(guide.road, x + w - pad - tx), tx, headerTop + 52f, text)
         text.typeface = Typeface.DEFAULT
         text.textSize = 20f
-        text.color = Skin.TEXT_DIM
+        text.color = cardTextInk
         canvas.drawText("巡航", tx, headerTop + 84f, text)
 
         // —— 行2：车道线 ——
@@ -2022,7 +2031,7 @@ class ScenePage(context: Context) : View(context) {
             // 「秒」跟着数字走：数字左对齐起笔，秒紧跟在右侧，整体仍以圆心为准
             text.typeface = Typeface.DEFAULT
             text.textSize = TRAFFIC_UNIT_SIZE
-            text.color = Skin.TEXT_DIM
+            text.color = cardTextInk
             canvas.drawText("秒", numLeft + numW + 4f, baseline - 6f, text)
         }
         // 交还画笔：读秒用的是粗体 + 居中对齐，不能漏给后面的绘制（道路名等）。
@@ -2168,7 +2177,7 @@ class ScenePage(context: Context) : View(context) {
             val contentLeft = cellLeft + (if (i > 0) gap else 0f)
             val contentW = cellW - (if (i > 0) gap else 0f)
             val cy = y + h / 2f
-            val color = if (tile.on) Skin.ACCENT else Skin.TEXT_DIM
+            val color = if (tile.on) Skin.ACCENT else cardTextInk
             drawLaneGlyph(
                 canvas,
                 LaneShapes.of(tile.icon),
@@ -2465,13 +2474,13 @@ class ScenePage(context: Context) : View(context) {
         text.typeface = Typeface.DEFAULT
         // 第189轮：标签 19 → 21（[TRIP_LABEL_SP]），数值 24 → 27（[TRIP_VALUE_SP]）。
         text.textSize = labelSp
-        text.color = Skin.TEXT_SOFT
+        text.color = cardTextInk
         canvas.drawText(fitText(label, maxWidth), x, top + TRIP_LABEL_BASE, text)
 
         text.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         // 卡被压窄时（卡片库加卡 / 小档）数值跟着缩，避免压到相邻单元格。
         text.textSize = valueSp
-        text.color = Skin.TEXT
+        text.color = cardTextInk
         canvas.drawText(fitText(value, maxWidth), x, top + TRIP_VALUE_BASE, text)
     }
 
@@ -2749,7 +2758,7 @@ class ScenePage(context: Context) : View(context) {
                     text.textAlign = Paint.Align.CENTER
                     text.typeface = Typeface.DEFAULT
                     text.textSize = labelSize
-                    text.color = if (app.pkg.isEmpty()) Skin.TEXT_DIM else Skin.TEXT_SOFT
+                    text.color = cardTextInk
                     val caption = if (app.pkg.isEmpty()) "添加" else app.label
                     canvas.drawText(clipLabel(caption, (slotW - 6f).coerceAtLeast(16f)), cx, labelY, text)
                 }
@@ -2777,7 +2786,7 @@ class ScenePage(context: Context) : View(context) {
         text.textAlign = Paint.Align.CENTER
         text.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         text.textSize = textSp.coerceIn(13f, 22f)
-        text.color = Skin.TEXT_SOFT
+        text.color = cardTextInk
         canvas.drawText(ch, cx, cy + text.textSize * 0.35f, text)
     }
 
@@ -2794,7 +2803,7 @@ class ScenePage(context: Context) : View(context) {
         text.textAlign = Paint.Align.LEFT
         text.typeface = Typeface.DEFAULT
         text.textSize = size
-        text.color = Skin.TEXT_DIM
+        text.color = cardTextInk
         // 左内边固定 18；字号变小后不再需要额外缩进。
         canvas.drawText(title, rect.left + 18f, rect.top + baseline, text)
     }
@@ -2871,7 +2880,7 @@ class ScenePage(context: Context) : View(context) {
                 text.textAlign = Paint.Align.CENTER
                 text.typeface = Typeface.DEFAULT
                 text.textSize = labelSize
-                text.color = Skin.TEXT_SOFT
+                text.color = cardTextInk
                 canvas.drawText(clipLabel(labels[i], (slotW - 6f).coerceAtLeast(16f)), cx, labelY, text)
             }
         }
@@ -2926,7 +2935,7 @@ class ScenePage(context: Context) : View(context) {
         text.textAlign = Paint.Align.LEFT
         text.typeface = Typeface.DEFAULT
         text.textSize = (14f * k).coerceAtLeast(11f)
-        text.color = Skin.TEXT_DIM
+        text.color = cardTextInk
         val srcY = top + 8f
         val iconSize = 18f * k
         val iconCx = x + 26f * k
@@ -2955,7 +2964,7 @@ class ScenePage(context: Context) : View(context) {
                 canvas, mediaSourceIconKind, iconCx, iconCy, iconSize * 0.5f, fill.color,
             )
         }
-        text.color = Skin.TEXT_DIM
+        text.color = cardTextInk
         val srcMaxW = (w - 64f * k).coerceAtLeast(36f)
         val shownSource = clipLabel(mediaSource, srcMaxW)
         canvas.drawText(shownSource, x + 40f * k, srcY + 18f, text)
@@ -3061,7 +3070,7 @@ class ScenePage(context: Context) : View(context) {
         // 标题与副标题围绕封面中线对称排版
         text.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         text.textSize = (22f * k).coerceIn(15f, 22f)
-        text.color = Skin.TEXT
+        text.color = cardTextInk
         val titleFullW = text.measureText(mediaTitle)
         val titleScrolling = MusicTitleMarquee.needsScroll(titleFullW, textColW)
         val now = marqueeNow()
@@ -3107,7 +3116,7 @@ class ScenePage(context: Context) : View(context) {
 
         text.typeface = Typeface.DEFAULT
         text.textSize = (14f * k).coerceIn(11f, 14f)
-        text.color = Skin.TEXT_SOFT
+        text.color = cardTextInk
         val artistFinal = clipLabel(mediaSubtitle, textColW)
         canvas.drawText(artistFinal, tx, by + 19f, text)
 
@@ -3473,7 +3482,7 @@ class ScenePage(context: Context) : View(context) {
 
         val bg = if (active) Skin.ACCENT_SOFT else chipFill()
         canvas.drawRoundRect(r, chipRadius, chipRadius, Paint(fill).apply { color = bg })
-        val tint = if (active) activeColor else Skin.TEXT_SOFT
+        val tint = if (active) activeColor else cardTextInk
         val cx = r.centerX()
         val iconCy = r.top + (if (compact) r.height() * 0.38f else r.height() * 0.30f + 2f)
         drawQuickControlIcon(canvas, id, cx, iconCy, iconK, tint, active)
@@ -3684,7 +3693,7 @@ class ScenePage(context: Context) : View(context) {
         text.textAlign = Paint.Align.CENTER
         text.typeface = Typeface.DEFAULT
         text.textSize = (if (compact) 11.5f else 15f * k).coerceIn(10.5f, 15f)
-        text.color = if (level > 0) tint else Skin.TEXT_SOFT
+        text.color = if (level > 0) tint else cardTextInk
         val labelY = top + h * (if (compact) 0.78f else 0.73f)
         // 卡片被压得很窄时，长标签按卡宽裁剪，避免文字跑出卡外。
         canvas.drawText(fitText(label, w - 8f * k.coerceAtLeast(0.7f)), cx, labelY, text)
@@ -3736,7 +3745,7 @@ class ScenePage(context: Context) : View(context) {
         val valueSp = tpmsValueSp.toFloat()
         text.textSize = valueSp
         for (i in 0..1) {
-            text.color = Skin.TEXT
+            text.color = cardTextInk
             text.textAlign = Paint.Align.LEFT
             val v = fmtTire(values[TireOrder.leftIndex(i)])    // 左列：FL, RL
             canvas.drawText(v, lx, rows[i], text)
@@ -3749,12 +3758,12 @@ class ScenePage(context: Context) : View(context) {
             // 否则量到的是 14px 的宽度，标签又会压回数字上。
             val valueW = text.measureText(v)
             text.textSize = 14f
-            text.color = Skin.TEXT_DIM
+            text.color = cardTextInk
             canvas.drawText(TIRE_UNIT, lx + valueW + 8f, rows[i], text)
             text.textSize = valueSp
         }
         for (i in 0..1) {
-            text.color = Skin.TEXT
+            text.color = cardTextInk
             text.textAlign = Paint.Align.RIGHT
             val v = fmtTire(values[TireOrder.rightIndex(i)])   // 右列：FR, RR
             text.textSize = 14f
@@ -3762,7 +3771,7 @@ class ScenePage(context: Context) : View(context) {
             text.textSize = valueSp
             canvas.drawText(v, rx - unitW - 8f, rows[i], text)
             text.textSize = 14f
-            text.color = Skin.TEXT_DIM
+            text.color = cardTextInk
             canvas.drawText(TIRE_UNIT, rx, rows[i], text)
             text.textSize = valueSp
         }
@@ -3868,7 +3877,7 @@ class ScenePage(context: Context) : View(context) {
         text.textAlign = Paint.Align.LEFT
         text.typeface = Typeface.DEFAULT
         text.textSize = 16f
-        text.color = Skin.TEXT_DIM
+        text.color = cardTextInk
         canvas.drawText("续航", x + padX, top + 30f, text)
 
         // 数值 + 单位（窄卡或四位数续航时自动降字号，确保 km 不压右边缘）
@@ -3892,7 +3901,7 @@ class ScenePage(context: Context) : View(context) {
         canvas.drawText(shown, x + padX, top + 80f, text)
         text.typeface = Typeface.DEFAULT
         text.textSize = unitSp
-        text.color = Skin.TEXT_DIM
+        text.color = cardTextInk
         canvas.drawText("km", x + padX + shownW + 6f, top + 80f, text)
 
         // 油量条 6px（未填充轨道走 chipFill 浅灰底，避免日间白底上画近白轨道看不见）
@@ -3911,7 +3920,7 @@ class ScenePage(context: Context) : View(context) {
         // 油量文案
         text.typeface = Typeface.DEFAULT
         text.textSize = (14f * k).coerceIn(11f, 14f)
-        text.color = Skin.TEXT_DIM
+        text.color = cardTextInk
         text.textAlign = Paint.Align.LEFT
         canvas.drawText(
             fitText(fuelSummaryText(info?.fuelLiters, fuel), innerW),
@@ -4042,7 +4051,7 @@ class ScenePage(context: Context) : View(context) {
         text.textAlign = Paint.Align.LEFT
         text.typeface = Typeface.DEFAULT
         text.textSize = CAR_STATUS_TITLE_SP
-        text.color = Skin.TEXT_DIM
+        text.color = cardTextInk
         canvas.drawText("车况", r.left + 16f, r.top + CAR_STATUS_TITLE_TOP + CAR_STATUS_TITLE_SP, text)
         text.textAlign = Paint.Align.RIGHT
         text.textSize = CAR_STATUS_LINK_SP
@@ -4131,7 +4140,7 @@ class ScenePage(context: Context) : View(context) {
         text.textAlign = Paint.Align.LEFT
         text.typeface = Typeface.DEFAULT
         text.textSize = 14f
-        text.color = Skin.TEXT_DIM
+        text.color = cardTextInk
         canvas.drawText("车况", r.left + padX, r.top + 24f, text)
         text.textAlign = Paint.Align.RIGHT
         text.color = Skin.ACCENT
@@ -4225,12 +4234,12 @@ class ScenePage(context: Context) : View(context) {
 
             text.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             text.textSize = valueSp
-            text.color = if (abnormal) Skin.WARN else Skin.TEXT
+            text.color = if (abnormal) Skin.WARN else cardTextInk
             canvas.drawText(value, startX, cy, text)
 
             text.typeface = Typeface.DEFAULT
             text.textSize = unitSp
-            text.color = Skin.TEXT_SOFT
+            text.color = cardTextInk
             canvas.drawText("bar", startX + vw + gap, cy, text)
         }
         canvas.restore()
@@ -4285,7 +4294,7 @@ class ScenePage(context: Context) : View(context) {
         var x = r.left + 16f
         parts.forEachIndexed { i, part ->
             if (i > 0) {
-                text.color = Skin.TEXT_DIM
+                text.color = cardTextInk
                 canvas.drawText("、", x, y, text)
                 x += text.measureText("、")
             }
@@ -4306,7 +4315,7 @@ class ScenePage(context: Context) : View(context) {
             parts[0].kind != CardSnapshot.StatusKind.NONE &&
             parts[0].kind != CardSnapshot.StatusKind.GENERIC
         ) {
-            text.color = Skin.TEXT_DIM
+            text.color = cardTextInk
             canvas.drawText(" 未关", x, y, text)
         }
     }
@@ -4592,12 +4601,12 @@ class ScenePage(context: Context) : View(context) {
 
             text.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             text.textSize = 39f
-            text.color = if (abnormal) Skin.WARN else Skin.TEXT
+            text.color = if (abnormal) Skin.WARN else cardTextInk
             canvas.drawText(value, startX, cy, text)
 
             text.typeface = Typeface.DEFAULT
             text.textSize = 21f
-            text.color = Skin.TEXT_SOFT
+            text.color = cardTextInk
             val unitLeft = if (dir < 0) groupLeft + (groupW - uw) else groupLeft
             canvas.drawText("bar", unitLeft, cy + 24f, text)
         }
@@ -4710,10 +4719,10 @@ class ScenePage(context: Context) : View(context) {
 
             // 数值 22px（原 11px 的 2 倍）、单位 14px（原 7px 的 2 倍）。
             text.textSize = TIRE_PILL_VALUE_SP
-            text.color = if (it.abnormal) Skin.WARN else Skin.TEXT
+            text.color = if (it.abnormal) Skin.WARN else cardTextInk
             canvas.drawText(it.value, it.cx, top + TIRE_PILL_VALUE_BASELINE, text)
             text.textSize = TIRE_PILL_UNIT_SP
-            text.color = Skin.TEXT_SOFT
+            text.color = cardTextInk
             canvas.drawText("bar", it.cx, top + TIRE_PILL_UNIT_BASELINE, text)
         }
         text.textAlign = Paint.Align.LEFT
