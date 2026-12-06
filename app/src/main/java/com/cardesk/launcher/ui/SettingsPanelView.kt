@@ -98,7 +98,7 @@ class SettingsPanelView(
         card.addView(Ui.text(context, "当前通道：$source", 20f, pal.textFaint))
 
         card.addView(View(context), LinearLayout.LayoutParams(1, 0, 1f))
-        card.addView(Ui.text(context, "CarDesk 车控桌面 1.0", 20f, pal.textFaint))
+        card.addView(Ui.text(context, "LynkScape 桌面", 20f, pal.textFaint))
         card.addView(Cards.gap(context, 14))
         val reset = ChipButton.make(context, pal, "恢复默认设置").apply { setOnClickListener { onReset?.invoke() } }
         card.addView(reset, Ui.linear(-1, 68))
