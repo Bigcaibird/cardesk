@@ -1743,7 +1743,7 @@ class LauncherView(context: Context) : FrameLayout(context) {
             onSeatHeat = { VehicleController.cycleSeat(HvacIds.ZONE_DRIVER, true) }
             onSeatVent = { VehicleController.cycleSeat(HvacIds.ZONE_DRIVER, false) }
             onMaxFan = { VehicleController.toggleMaxFan() }
-            onOpenHvac = { showClimate() }
+            onOpenHvac = { toggleClimate() }
             onOpen360 = { showCam() }
             onWallpaperDot = wallpaper
             // 首页：弹层在媒体卡**上方**（用户第10条）。
@@ -1959,7 +1959,7 @@ class LauncherView(context: Context) : FrameLayout(context) {
             onPlay = { MusicController.get().playPause("组合卡播放"); refresh() }
             onPower = { VehicleController.togglePower() }
             onTemp = { zone, delta -> VehicleController.stepTemp(zone, delta.toFloat()) }
-            onFan = { showClimate() }
+            onFan = { toggleClimate() }
             onAc = { VehicleController.toggleAc() }
             onAuto = { VehicleController.toggleAuto() }
             onCirc = { VehicleController.toggleCirculation() }
@@ -2346,7 +2346,7 @@ class LauncherView(context: Context) : FrameLayout(context) {
                 if (drawerShowing()) closeDrawer()
                 showDrawer()
             }
-            com.cardesk.launcher.MainActivity.ACTION_CLIMATE -> showClimate()
+            com.cardesk.launcher.MainActivity.ACTION_CLIMATE -> toggleClimate()
             com.cardesk.launcher.MainActivity.ACTION_MEDIA -> showPage(PAGE_NAV)
             com.cardesk.launcher.MainActivity.ACTION_SPLIT -> {
                 if (vehiclePage != null) showPage(PAGE_NAV) else showPage(nextPage(page))
@@ -2694,7 +2694,7 @@ class LauncherView(context: Context) : FrameLayout(context) {
         onSlot = { handleSlot(it) }
         onTemp = { which, delta ->
             val zone = if (which == "passenger") HvacIds.ZONE_PASSENGER else HvacIds.ZONE_DRIVER
-            if (delta == 0) showClimate() else VehicleController.stepTemp(zone, delta.toFloat())
+            if (delta == 0) toggleClimate() else VehicleController.stepTemp(zone, delta.toFloat())
         }
         onRecents = { showRecents() }
         onMediaCover = { showPage(PAGE_NAV) }
@@ -2865,10 +2865,10 @@ class LauncherView(context: Context) : FrameLayout(context) {
                 "hvac_ac" -> VehicleController.toggleAc()
                 "hvac_auto" -> VehicleController.toggleAuto()
                 "hvac_circ" -> VehicleController.toggleCirculation()
-                "hvac_fan" -> showClimate()
+                "hvac_fan" -> toggleClimate()
                 "hvac_defrost_front" -> VehicleController.toggleDefrostFront()
                 "hvac_defrost_rear" -> VehicleController.toggleDefrostRear()
-                "hvac_temp_driver", "hvac_temp_passenger" -> showClimate()
+                "hvac_temp_driver", "hvac_temp_passenger" -> toggleClimate()
                 else -> Unit
             }
         }
@@ -3501,6 +3501,17 @@ class LauncherView(context: Context) : FrameLayout(context) {
     }
 
     // --------------------------------------------------------------- 浮层
+
+    /**
+     * REQ-20261206-01：空调面板支持再按一次 Dock/入口按钮直接收起，不必非点右上角关闭。
+     */
+    private fun toggleClimate() {
+        if (climate != null) {
+            closeClimate()
+            return
+        }
+        showClimate()
+    }
 
     private fun showClimate() {
         if (climate != null) return

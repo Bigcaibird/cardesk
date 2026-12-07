@@ -374,10 +374,14 @@ object LyricMatch {
      *
      * 网易系来源（网易云音乐）拿到的 mediaId 里通常就带歌曲 id，
      * 可以直接按 id 取歌词。
+     *
+     * BUG-20261205-01：网易云车机版 3.2 的 `mediaId` 形如 `599536270_165364`（歌单/用户前缀 + 歌曲 ID），
+     * 之前 `find()` 误取了第一段 `599536270`，导致直连查回 `[00:00.00]暂无歌词` 并抢先赢得竞速。
+     * 改为取最后一段数字 ID（单段 ID 如 `165364` / `song:165364` 行为不变）。
      */
     fun parseSongId(raw: String?): Long {
         if (raw.isNullOrBlank()) return -1L
-        val m = SONG_ID.find(raw.trim()) ?: return -1L
+        val m = SONG_ID.findAll(raw.trim()).lastOrNull() ?: return -1L
         return m.groupValues[1].toLongOrNull() ?: -1L
     }
 

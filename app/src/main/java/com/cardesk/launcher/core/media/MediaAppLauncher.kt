@@ -146,6 +146,27 @@ object MediaAppLauncher {
             Logx.i(LogTags.MEDIA, "启动后唤起媒体 App：无可用包", "sourceId" to sourceId)
             return null
         }
+        // BUG-20261206-01：如果已有其他播放器（如椒盐音乐、蓝牙音乐等）正在播放，
+        // 绝不强行拉起默认媒体 App 抢占音频焦点与媒体会话，避免双播放器冲突导致车机卡死。
+        val activeTrack = runCatching { MusicSessionTracker.get().track }.getOrNull()
+        val otherSessionPlaying = activeTrack != null &&
+            activeTrack.playing &&
+            activeTrack.pkg.isNotEmpty() &&
+            activeTrack.pkg != pkg
+        val audioActive = runCatching {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+            am?.isMusicActive == true
+        }.getOrDefault(false)
+        if (otherSessionPlaying || (audioActive && activeTrack?.pkg != pkg)) {
+            Logx.i(
+                LogTags.MEDIA,
+                "启动后唤起媒体 App：已有其他播放器在播放，跳过自动拉起避免冲突",
+                "targetPkg" to pkg,
+                "activePkg" to (activeTrack?.pkg ?: ""),
+                "audioActive" to audioActive,
+            )
+            return null
+        }
 
         // 第一步：试后台起播（不拉前台）。
         //

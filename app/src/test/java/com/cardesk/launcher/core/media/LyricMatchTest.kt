@@ -139,6 +139,9 @@ class LyricMatchTest {
     fun parseSongId_extractsNumericId() {
         assertEquals(102069682L, LyricMatch.parseSongId("102069682"))
         assertEquals(150619L, LyricMatch.parseSongId("song/150619/x.mp3"))
+        // BUG-20261205-01：网易云 3.2 车机版 mediaId 形如「歌单ID_歌曲ID」，必须取末段歌曲 ID
+        assertEquals(165364L, LyricMatch.parseSongId("599536270_165364"))
+        assertEquals(165374L, LyricMatch.parseSongId("599536270_165374"))
         // 少于 4 位不算 id
         assertEquals(-1L, LyricMatch.parseSongId("123"))
         // 挨着字母的数字不算
