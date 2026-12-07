@@ -184,7 +184,7 @@ class MusicController private constructor() {
 
     /**
      * 当前曲目是 QQ 音乐且收藏态仍未知时，静默发一条 `CMD_ALLOW_SEND_OUTSIDE` 广播请 QQ 回报一次
-     * `update_state`（含 `key_is_fav`）。该通道是纯定向广播，不会拉起 QQ 音乐界面。
+     * `update_state`（含 `key_is_fav`）。仅在 QQ 音乐进程已运行时发送，绝不冷唤醒。
      */
     private fun requestQqFavoriteSnapshot(title: String) {
         val ctx = context ?: return
@@ -193,6 +193,7 @@ class MusicController private constructor() {
         val now = System.currentTimeMillis()
         if (key == lastQqFavQueryTitle && now - lastQqFavQueryAt < QQ_FAV_QUERY_COOLDOWN_MS) return
         if (now - lastQqFavQueryAt < 2_500L) return
+        if (!isQqProcessRunning(ctx, now)) return
         lastQqFavQueryTitle = key
         lastQqFavQueryAt = now
         val sent = QqBroadcast.openSendDoor(ctx)
@@ -204,6 +205,31 @@ class MusicController private constructor() {
             "title" to key,
             "sent" to sent,
         )
+    }
+
+    private var qqRunningCheckedAt = 0L
+    private var qqRunningCache = false
+    private var qqColdSkipLogged = false
+
+    /**
+     * 检查 QQ 音乐车机版进程当前是否已存活（3 秒缓存，避免 16ms ticker 频繁 IPC）。
+     *
+     * BUG-20261206-01：向未运行的 `com.tencent.qqmusiccar` 发定向广播会冷唤醒其进程，
+     * 在 820A 实车上导致打开桌面就自动拉起 QQ 音乐，与椒盐音乐等第三方播放器冲突致卡死。
+     * 只有进程已在运行时才允许发 `openSendDoor` 开门广播。
+     */
+    private fun isQqProcessRunning(ctx: Context, nowMs: Long, force: Boolean = false): Boolean {
+        if (!force && nowMs - qqRunningCheckedAt < 3_000L) return qqRunningCache
+        qqRunningCheckedAt = nowMs
+        val running = runCatching {
+            val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+            am?.runningAppProcesses?.any { it.processName == QqBroadcast.PACKAGE } == true
+        }.getOrDefault(false)
+        qqRunningCache = running
+        if (!running) {
+            qqDoorOpened = false
+        }
+        return running
     }
 
     /** 「允许对外发送」开门命令**已发送次数**（第128轮，诊断用）。 */
@@ -1977,6 +2003,24 @@ class MusicController private constructor() {
         }
         if (qqDoorOpened && !force) return
         if (!force && now - qqDoorSentAt < QQ_DOOR_RETRY_MS) return
+        // BUG-20261206-01：其他播放器正在播放时，或 QQ 音乐进程本身未运行时，绝不发定向广播冷唤醒 QQ 音乐。
+        val otherPlaying = track?.let {
+            it.playing && it.pkg.isNotEmpty() && it.pkg != QqBroadcast.PACKAGE
+        } == true
+        if (otherPlaying || !isQqProcessRunning(ctx, now, force = force)) {
+            if (!qqColdSkipLogged) {
+                qqColdSkipLogged = true
+                Logx.i(
+                    LogTags.MEDIA, "QQ 开门广播：跳过（避免冷唤醒或与其他播放器冲突）",
+                    "otherPlaying" to otherPlaying,
+                    "qqRunning" to qqRunningCache,
+                    "defaultSrc" to qqSourceCache,
+                    "currentSrc" to qqCurrentCache,
+                )
+            }
+            return
+        }
+        qqColdSkipLogged = false
         val sent = QqBroadcast.openSendDoor(ctx)
         qqDoorSentAt = now
         qqDoorSentCount++

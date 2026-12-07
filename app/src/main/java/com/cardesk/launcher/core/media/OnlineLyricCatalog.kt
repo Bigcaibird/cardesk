@@ -582,7 +582,22 @@ object OnlineLyricCatalog {
             )
             val lrcObj = JsonLite.parseObject(json)?.get("lrc") as? Map<String, Any?>
             val raw = JsonLite.str(lrcObj, "lyric")
-            return LrcParser.parse(raw)
+            val parsed = LrcParser.parse(raw)
+            // BUG-20261205-01：过滤「[00:00.00]暂无歌词 / 纯音乐」类单行占位词，
+            // 避免直连通道以高分抢先赢得竞速并丢弃搜索渠道返回的完整歌词。
+            if (isPlaceholderTimeline(parsed)) return null
+            return parsed
+        }
+
+        private fun isPlaceholderTimeline(timeline: LyricTimeline): Boolean {
+            if (timeline.isEmpty) return true
+            if (timeline.lines.size > 1) return false
+            val line = timeline.lines[0].text.trim().lowercase()
+            return line.isEmpty() ||
+                line.contains("暂无歌词") ||
+                line.contains("纯音乐") ||
+                line.contains("没有填词") ||
+                line.contains("no lyric")
         }
     }
 
