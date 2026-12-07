@@ -1,16 +1,16 @@
 {
   "schema": 1,
   "channel": "preview",
-  "version": "2.0.26-preview",
-  "versionCode": 4387,
-  "tag": "v2.0.26-preview",
-  "name": "CarDesk 4387 / 2.0.26-preview（开发版）",
-  "notes": "Cardesk 交流反馈群：170220182\n\n1. 修复 360 退出及承载面重建后画中画地图黑屏唤醒滞留问题（BUG-20261202-02）\n2. 修复画中画模式下点击 QQ 音乐等音乐软件无法全屏打开的问题（BUG-20261204-01）\n3. 顶部状态栏支持自定义显隐（时间/天气/位置/油量/蓝牙/WiFi热点/蜂窝信号），重排「Dock 与导航栏」设置页为左右双栏卡片布局（REQ-20261203-02）\n4. Dock 栏默认隐藏 A/C、AUTO、前后除霜（可在自定义顺序中随时加回），图标文字改为纯白、音乐控件两端加细竖分割线，并按汽车 ISO 标准重绘内外循环与前后除霜图标（REQ-20261204-01）\n5. 双画中画分隔条改细并收窄间隙，释放更多画面空间（REQ-20261204-02）\n6. 空调弹窗移除冗余吹风模式行并整体上移，改为原车同款三区吹风示意图，点击上/中/下风道自由组合全部 7 种出风模式\n7. 桌面快捷应用/快捷车控卡片支持原地长按进入自定义编辑面板；修复 LRC 偏移解析并新增「歌词时间微调」（BUG-20261205-01）",
-  "publishedAt": "2026-12-06T04:02:07Z",
+  "version": "2.0.4-preview",
+  "versionCode": 4390,
+  "tag": "v2.0.4-preview",
+  "name": "CarDesk 4390 / 2.0.4-preview（开发版）",
+  "notes": "Cardesk 交流反馈群：170220182\n\n1. 修复打开桌面冷唤醒/自动拉起 QQ 音乐与椒盐音乐等第三方播放器冲突致卡死的问题（BUG-20261206-01）；\n2. 修复网易云音乐 3.2 车机版无法同步歌词的问题（正确解析 mediaId 末段歌曲 ID 并过滤「暂无歌词」占位词，BUG-20261205-01）；\n3. 空调面板支持再按一次 Dock 按钮直接收起，无需非点右上角关闭（REQ-20261206-01）。",
+  "publishedAt": "2026-12-07T01:23:22Z",
   "apk": {
-    "name": "CarDesk-platform-ecarx-cardesk-4387-preview.apk",
-    "url": "cardesk/preview/CarDesk-platform-ecarx-cardesk-4387-preview.apk",
-    "size": 1544985,
-    "sha256": "b9af99afe36c0cfb9662649ed39b33ee653db26c5ec5bae42b8331daa2c7e856"
+    "name": "CarDesk-platform-ecarx-cardesk-4390-preview.apk",
+    "url": "cardesk/preview/CarDesk-platform-ecarx-cardesk-4390-preview.apk",
+    "size": 1715357,
+    "sha256": "b5280101317cfbdfee0df1ab5dea6c004204a232daccd8095df904e66da142e9"
   }
 }
