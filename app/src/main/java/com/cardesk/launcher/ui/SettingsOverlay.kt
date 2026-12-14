@@ -4766,7 +4766,7 @@ class SettingsOverlay(
                     onSceneLyricChanged?.invoke()
                 }
 
-                chipRow(
+                dropdownRow(
                     "歌词布局",
                     layoutOptions.map { it.label },
                     layoutOptions.indexOfFirst { it.key == prefs.sceneLyricLayout }.coerceAtLeast(0),

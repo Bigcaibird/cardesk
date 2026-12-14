@@ -3246,6 +3246,7 @@ class LauncherView(context: Context) : FrameLayout(context) {
         val old = page
         page = target
         prefs.lastPage = target
+        if (::scenePage.isInitialized) scenePage.setSceneVisible(target == PAGE_SCENE)
         dots.index = target
         dock.activePage = target
         // 全局 Dock（悬浮窗）是**另一个 View 实例**，页号要单独同步过去 ——
@@ -7546,7 +7547,7 @@ fun toggleCam360() {
             mediaLyricIndex = index
             mediaLyricWipe = wipe
             mediaLyricFallback = MusicController.get().lyricState
-            if (timeline != null && index >= 0) {
+            if (timeline != null && index in timeline.lines.indices) {
                 val lines = timeline.lines.map { it.text }
                 // 第三十三轮：第二页组合卡的播放器显示 **5 句**（上 2 + 当前 + 下 2），
                 // 整窗居中（expandedLyricWindow）。
@@ -7564,6 +7565,19 @@ fun toggleCam360() {
                 navPage.lyricWipe = wipe
                 scenePage.lyricWipe = wipe
                 slotsBar?.lyricWipe = wipe
+                val line = timeline.lines[index]
+                val nextStart = timeline.lines.getOrNull(index + 1)?.timeMs?.takeIf { it > line.timeMs }
+                val lineEnd = com.cardesk.launcher.core.media.FoliaLyricTiming.estimateLineEndMs(
+                    line.text, line.timeMs, nextStart,
+                )
+                scenePage.setLyricTiming(
+                    words = line.words,
+                    lineStartMs = line.timeMs,
+                    lineEndMs = lineEnd,
+                    positionMs = MusicController.get().track?.positionMs ?: line.timeMs,
+                    lineStarts = timeline.lines.map { it.timeMs },
+                    lineIndex = index,
+                )
             } else {
                 navPage.setLyricWindow(emptyList(), -1)
                 // 空闲/加载中/纯音乐：直接用控制器的状态文案
@@ -7574,6 +7588,7 @@ fun toggleCam360() {
                 navPage.lyricWipe = 0f
                 scenePage.lyricWipe = 0f
                 slotsBar?.lyricWipe = 0f
+                scenePage.clearLyricLineIndex()
             }
         }
     }
@@ -7594,6 +7609,7 @@ fun toggleCam360() {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        if (::scenePage.isInitialized) scenePage.setSceneVisible(page == PAGE_SCENE)
         MusicController.get().addListener(mediaListener)        // 导航引导数据源跟着窗口生命周期起停
         // 第195轮：收藏态 / 播放模式变了也要刷（用户可能在播放器自己的界面里收藏了）。
         MusicController.get().addActionStateListener(actionStateListener)

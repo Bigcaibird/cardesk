@@ -331,6 +331,7 @@ class MusicController private constructor() {
             "乐观" to optimistic,
         )
         favoriteState = state
+        syncBridgeActionState()
         actionStateListeners.forEach { it.onActionStateChanged(favoriteState, playModeState) }
     }
 
@@ -386,7 +387,24 @@ class MusicController private constructor() {
     private fun setPlayModeState(state: MediaActions.PlayModeState) {
         if (playModeState == state) return
         playModeState = state
+        syncBridgeActionState()
         actionStateListeners.forEach { it.onActionStateChanged(favoriteState, playModeState) }
+    }
+
+    /** 把当前收藏态 / 播放模式 / 能力同步给原车媒体桥（供小咔查询）。 */
+    private fun syncBridgeActionState() {
+        val caps = actionCaps
+        val oemMode = when (playModeState.mode) {
+            MediaActions.PlayMode.REPEAT_ONE -> 1
+            MediaActions.PlayMode.SHUFFLE -> 2
+            else -> 0
+        }
+        OfficialMediaBridge.updateActionState(
+            supportCollect = caps.favorite,
+            collected = favoriteState.isFavorited,
+            supportLoopMode = caps.playMode,
+            loopMode = oemMode,
+        )
     }
 
     /**
@@ -404,6 +422,7 @@ class MusicController private constructor() {
         lastFavoriteTarget = null
         favoriteStateBeforeSend = null
         // 播放模式是**播放器级**的（不是歌曲级）→ 换歌不该清它。
+        syncBridgeActionState()
     }
 
     /**
@@ -500,14 +519,75 @@ class MusicController private constructor() {
      * @return 是否真的下发了（false = 当前播放器不支持，或下发失败）
      */
     fun toggleFavorite(): Boolean {
-        val ctx = context ?: return false
         val pkg = track?.pkg
-        val caps = actionCaps
-        if (!caps.favorite) {
+        if (!actionCaps.favorite) {
             Logx.i(LogTags.MEDIA, "收藏：当前播放器不支持", "pkg" to (pkg ?: ""))
             return false
         }
-        val target = !favoriteState.isFavorited
+        return sendFavoriteTarget(!favoriteState.isFavorited)
+    }
+
+    /**
+     * 语音「收藏 / 取消收藏」的入口：按**目标态**下发。
+     *
+     * [toggleFavorite] 是「翻转」，而语音给的是**明确目标**（收藏 / 取消收藏）。
+     * QQ 的三方通道只有 toggle（`controlPlay` 里 `case 5` / `case 6` 落在一起，
+     * 内部是 `true ^ isFav`），所以语音「收藏」打到一首已收藏的歌上会把它**取消**掉。
+     *
+     * → 状态已知且已是目标态：不下发；
+     * → 状态未知：先要一次 QQ 状态快照（`update_state` 里带 `key_is_fav`），
+     *   拿到再判；一直拿不到才按 toggle 兜底。
+     *
+     * @param desired true = 收藏，false = 取消收藏
+     * @return 是否已经处理（true 含「已是目标态，不用下发」）
+     */
+    fun setFavoriteFromVoice(desired: Boolean): Boolean {
+        if (context == null) return false
+        val pkg = track?.pkg
+        if (!actionCaps.favorite) {
+            Logx.i(LogTags.MEDIA, "语音收藏：当前播放器不支持", "pkg" to (pkg ?: ""))
+            return false
+        }
+        if (!favoriteState.known) applyRecentQqFavoriteIfPresent(currentTitle)
+        if (favoriteState.known) return decideVoiceFavorite(desired)
+        if (pkg != QqBroadcast.PACKAGE) return decideVoiceFavorite(desired)
+        val title = currentTitle
+        requestQqFavoriteSnapshot(title)
+        Logx.i(LogTags.MEDIA, "语音收藏：状态未知，等 QQ 回报快照后再定", "desired" to desired)
+        main.postDelayed({
+            if (currentTitle != title) {
+                Logx.w(
+                    LogTags.MEDIA, "语音收藏：等快照期间换歌，放弃下发",
+                    "desired" to desired, "title" to title, "now" to currentTitle,
+                )
+                return@postDelayed
+            }
+            decideVoiceFavorite(desired)
+        }, VOICE_FAV_SNAPSHOT_WAIT_MS)
+        return true
+    }
+
+    private fun decideVoiceFavorite(desired: Boolean): Boolean {
+        if (favoriteState.known && favoriteState.isFavorited == desired) {
+            Logx.i(
+                LogTags.MEDIA, "语音收藏：已是目标态，不下发",
+                "desired" to desired, "pkg" to (track?.pkg ?: ""),
+            )
+            return true
+        }
+        if (!favoriteState.known) {
+            Logx.w(
+                LogTags.MEDIA, "语音收藏：状态仍未知，按 toggle 下发（可能与预期相反）",
+                "desired" to desired, "pkg" to (track?.pkg ?: ""),
+            )
+        }
+        return sendFavoriteTarget(desired)
+    }
+
+    /** 按目标态下发收藏指令，并挂上回声 / 乐观更新那一套记账。 */
+    private fun sendFavoriteTarget(target: Boolean): Boolean {
+        val ctx = context ?: return false
+        val pkg = track?.pkg
         lastFavoriteTarget = target
         favoriteStateBeforeSend = favoriteState
         val ok = MediaActionsDispatcher.sendFavorite(
@@ -515,7 +595,7 @@ class MusicController private constructor() {
             controller = MusicSessionTracker.get().boundController(),
             packageName = pkg,
             favorited = target,
-            caps = caps,
+            caps = actionCaps,
         )
         if (ok) {
             // **不立即乐观更新** —— 等播放器的权威回报（QQ 的 `update_fav` 广播 /
@@ -555,6 +635,48 @@ class MusicController private constructor() {
         if (ok) {
             setPlayModeState(MediaActions.PlayModeState(next))
             // 网易云答得出来 → 顺口问一句，用它的答案校正我们记的值。
+            MediaActionsDispatcher.requestPlayMode(ctx, MusicSessionTracker.get().boundController(), pkg)
+        }
+        return ok
+    }
+
+    /**
+     * 语音「切换播放模式」入口（OEM 码：0=列表循环 1=单曲循环 2=随机播放）。
+     *
+     * @param oemLoopMode 原车 mediacenter 的 loopMode（0/1/2）
+     * @param fallbackPkg 当前无 track 时的兜底目标包名
+     */
+    fun setPlayModeFromVoice(oemLoopMode: Int, fallbackPkg: String = ""): Boolean {
+        val ctx = context ?: return false
+        val mode = when (oemLoopMode) {
+            1 -> MediaActions.PlayMode.REPEAT_ONE
+            2 -> MediaActions.PlayMode.SHUFFLE
+            else -> MediaActions.PlayMode.REPEAT_ALL
+        }
+        val pkg = track?.pkg?.takeIf { it.isNotBlank() } ?: fallbackPkg.trim()
+        if (pkg.isEmpty()) return false
+        val caps = if (pkg == track?.pkg) {
+            actionCaps
+        } else {
+            MediaActions.capsOf(pkg, actionProbe)
+        }
+        if (!caps.playMode) {
+            Logx.i(LogTags.MEDIA, "语音播放模式：当前播放器不支持", "pkg" to pkg, "oemMode" to oemLoopMode)
+            return false
+        }
+        val ok = MediaActionsDispatcher.sendPlayMode(
+            context = ctx,
+            controller = MusicSessionTracker.get().boundController(),
+            packageName = pkg,
+            mode = mode,
+            caps = caps,
+        )
+        Logx.i(
+            LogTags.MEDIA, "语音播放模式",
+            "oemMode" to oemLoopMode, "mode" to mode.name, "pkg" to pkg, "ok" to ok,
+        )
+        if (ok) {
+            setPlayModeState(MediaActions.PlayModeState(mode))
             MediaActionsDispatcher.requestPlayMode(ctx, MusicSessionTracker.get().boundController(), pkg)
         }
         return ok
@@ -2465,6 +2587,9 @@ class MusicController private constructor() {
 
         /** 同一首歌收藏态未知时，静默向 QQ 要状态快照的最小间隔。 */
         const val QQ_FAV_QUERY_COOLDOWN_MS = 10_000L
+
+        /** 语音收藏在状态未知时，等 QQ 回报状态快照的最长时间。 */
+        const val VOICE_FAV_SNAPSHOT_WAIT_MS = 700L
 
         fun songKey(title: String, artist: String): String =
             LyricMatch.buildSongKey(null, LyricMatch.clean(title, artist).title)

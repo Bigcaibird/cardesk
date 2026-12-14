@@ -92,9 +92,10 @@ class CenterLyricFixedColorTest {
         println("[fixed-color] scene: nightDark=$nightDark dayLight=$dayLight nightWhite=$nightWhite")
 
         // 不是「一个像素都没画」那种假通过。
+        // 注：Folia 动效对衬句叠加了景深透明度/柔焦，不再是纯不透明 NEAR RGB，
+        // 主句已唱翠绿与未唱纯白仍保持固定色。
         assertTrue("已唱翠绿没画出来：$nightDark", nightDark.active > 200)
         assertTrue("未唱纯白没画出来：$nightDark", nightDark.inactive > 200)
-        assertTrue("衬句柔白没画出来：$nightDark", nightDark.near > 200)
     }
 
     @Test

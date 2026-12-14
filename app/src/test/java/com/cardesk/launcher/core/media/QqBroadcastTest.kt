@@ -174,7 +174,8 @@ class QqBroadcastTest {
         assertEquals(QqBroadcast.CMD_PAUSE, QqBroadcast.commandFor("pause"))
         assertEquals(QqBroadcast.CMD_NEXT, QqBroadcast.commandFor("next"))
         assertEquals(QqBroadcast.CMD_PREVIOUS, QqBroadcast.commandFor("previous"))
-        assertEquals(QqBroadcast.CMD_STOP, QqBroadcast.commandFor("stop"))
+        // QQ 的 controlPlay switch 没有 case 9，m0=1（暂停）可立即停播。
+        assertEquals(QqBroadcast.CMD_PAUSE, QqBroadcast.commandFor("stop"))
         assertNull(QqBroadcast.commandFor("seek"))
         assertNull(QqBroadcast.commandFor(""))
     }
