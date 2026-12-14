@@ -704,6 +704,7 @@ class MusicSessionTracker private constructor() {
         if (bridgeEnabled) {
             bridgeEnabled = false
             OfficialMediaBridge.stop()
+            VoiceMediaBridge.stop()
         }
         started = false
         attached = false
@@ -1973,18 +1974,34 @@ class MusicSessionTracker private constructor() {
             // force-stop 后留下的死会话；拿它当「有会话」下发，系统会回退到
             // 「最后一个媒体键接收者」，反而把播放器拉起来（BUG-20261203-02）。
             val c = controllableController()
-            val sessionForSource = c != null && c.packageName == source
-            if (sessionForSource) {
+            if (c != null && c.packageName == source) {
                 return when (action) {
                     MediaButtonTransport.ACTION_PLAY -> setPlaying(true)
-                    MediaButtonTransport.ACTION_PAUSE -> setPlaying(false)
+                    MediaButtonTransport.ACTION_PAUSE, "stop" -> setPlaying(false)
                     MediaButtonTransport.ACTION_NEXT -> {
                         next(); true
                     }
                     MediaButtonTransport.ACTION_PREVIOUS -> {
                         previous(); true
                     }
+                    QqBroadcast.ACTION_REPLAY -> replaySession(c)
+                    QqBroadcast.ACTION_FORWARD -> seekSessionRelative(c, VOICE_SEEK_STEP_MS)
+                    QqBroadcast.ACTION_REWIND -> seekSessionRelative(c, -VOICE_SEEK_STEP_MS)
                     else -> false
+                }
+            }
+            // QQ 车机版无可用 MediaSession，但它已在运行且有广播样本（sourceAlive=true）时，
+            // 走定向广播 `ACTION_VIEW` + `qqmusiccar://?action=20&m0=…` 可在后台直接控制播放，
+            // 不会把 QQ 界面拉到前台（不违背 BUG-20261203-02）。
+            if (sourceAlive && PlayTarget.isQqTarget(source)) {
+                val ctx = appContext
+                if (ctx != null) {
+                    val ok = QqBroadcast.sendControlBroadcast(ctx, action)
+                    Logx.i(
+                        LogTags.MEDIA, "OEM 回调 → QQ 后台广播控制",
+                        "action" to action, "source" to source, "ok" to ok,
+                    )
+                    if (ok) return true
                 }
             }
             // —— 没有可控制的会话 ——
@@ -2001,44 +2018,45 @@ class MusicSessionTracker private constructor() {
             ) {
                 return routeSkipWithoutSession(action, source)
             }
-            // 用户在车机界面 / 原车媒体中心**明确选源**：唯一允许拉起播放器的例外。
-            if (origin == MediaKeyPolicy.Origin.SOURCE_SELECTED) {
-                if (PlayTarget.isQqTarget(source)) {
-                    val qqHandler = broadcastControl
-                    if (qqHandler != null) {
-                        val ok = runCatching { qqHandler(MediaButtonTransport.ACTION_PLAY) }
-                            .getOrDefault(false)
+            // 放开「播放」冷启动：App 尚未打开（无活跃会话）时，收到小咔「继续播放/播放」或选源播放，
+            // 直接冷启动目标音乐 App 并在会话就绪后自动起播（暂停/停止/切歌仍不弹起界面）。
+            if (action == MediaButtonTransport.ACTION_PLAY || origin == MediaKeyPolicy.Origin.SOURCE_SELECTED) {
+                val ctx = appContext
+                if (ctx != null) {
+                    val target = source.takeIf { it.isNotBlank() && MediaBridgePolicy.isBridgeable(it) }
+                        ?: voiceDefaultTarget(ctx)
+                    if (PlayTarget.isQqTarget(target) ||
+                        PlayTarget.noSessionAction(target) == PlayTarget.NoSessionAction.SELECTED_SOURCE
+                    ) {
+                        val ok = coldStartAndPlay(ctx, target, "OEM 回调(${origin.name})")
                         Logx.i(
-                            LogTags.MEDIA, "OEM 方控回调：用户选源，走广播协议拉起",
-                            "action" to action, "source" to source, "ok" to ok,
+                            LogTags.MEDIA, "OEM 播放回调：无会话，冷启动目标播放器并自动起播",
+                            "action" to action, "target" to target, "origin" to origin.name, "ok" to ok,
                         )
                         return ok
                     }
                 }
-                if (PlayTarget.noSessionAction(source) == PlayTarget.NoSessionAction.SELECTED_SOURCE) {
-                    val ok = launchMusicApp(source)
-                    Logx.i(
-                        LogTags.MEDIA, "OEM 方控回调：用户选源，拉起目标播放器",
-                        "action" to action, "source" to source, "ok" to ok,
-                    )
-                    return ok
-                }
-                Logx.i(
-                    LogTags.MEDIA, "OEM 方控回调：用户选源但目标不由我们接管，忽略",
-                    "action" to action, "source" to source,
-                )
-                return false
             }
-            // 普通媒体键（方向盘 / 旋钮）：没有**可用**会话就什么都不做 ——
-            // 不转发、不发定向播放事件、更不拉起播放器。这里刻意不再区分
-            // 「来源还活着」：QQ 车机版的广播样本分支最终会 startActivity
-            // (ACTION_VIEW) 把 App 拉到台前，正是验收判 FAIL 的那条路。
+            // 非播放类媒体键（暂停/停止等）在没有可用会话时不做任何动作，不弹起播放器。
             Logx.i(
                 LogTags.MEDIA, "OEM 方控回调：没有可用会话，忽略（不转发、不拉起播放器）",
                 "action" to action, "source" to source, "origin" to origin.name,
                 "sourceAlive" to sourceAlive, "current" to (c?.packageName ?: ""),
             )
             return false
+        }
+
+        override fun setLoopMode(loopMode: Int, source: String): Boolean {
+            val ctx = appContext ?: return false
+            val target = source.ifBlank { voiceDefaultTarget(ctx) }
+            return MusicController.get().setPlayModeFromVoice(loopMode, target)
+        }
+
+        override fun setFavorite(favorited: Boolean, source: String): Boolean {
+            val ctx = appContext ?: return false
+            if (MusicController.get().setFavoriteFromVoice(favorited)) return true
+            val target = source.ifBlank { voiceDefaultTarget(ctx) }
+            return PlayTarget.isQqTarget(target) && QqBroadcast.sendFavorite(ctx, favorited)
         }
     }
 
@@ -2056,6 +2074,278 @@ class MusicSessionTracker private constructor() {
      */
     var broadcastControl: ((String) -> Boolean)? = null
 
+    /**
+     * 小咔语音音乐意图的落点（[VoiceMediaBridge] 的回调实现）。
+     *
+     * 语音→mediacenter 的链路见 [VoiceMediaBridge] 的类注释；
+     * 这里只负责把意图翻成 QQ 广播 / 会话传输：
+     *
+     * | 意图 | QQ 音乐落点 |
+     * |---|---|
+     * | 搜索（关键词） | 广播 `action=8` + Base64(search_key)，停在搜索结果页 |
+     * | 播放 + 关键词 | 广播 `action=8` + `m1=true`，直接起播首条结果 |
+     * | 播放我喜欢（w=1） | 广播 `action=4`（我喜欢页）+ `m1=true` |
+     * | 推荐（w=2） | 广播 `action=5`（音乐馆页）+ `m1=true` |
+     * | 播放/暂停/上/下一首 | URI 通道 `action=20&m0=…`（[QqBroadcast.sendControl]） |
+     *
+     * 目标不是 QQ 音乐时（默认媒体源选了网易云/汽水等）：搜索类接口没有，
+     * 退化为「把目标拉起来 + 播放」；传输控制走目标自己的会话。
+     */
+    private val voiceSink = object : VoiceMediaBridge.Sink {
+        override fun onSearch(query: VoiceMediaBridge.Query) {
+            val ctx = appContext ?: return
+            val kw = query.keyword()
+            val target = voiceDefaultTarget(ctx)
+            Logx.i(
+                LogTags.MEDIA, "语音搜索意图",
+                "kw" to kw, "target" to target, "src" to query.sourceType,
+            )
+            if (PlayTarget.isQqTarget(target) && kw.isNotBlank()) {
+                QqBroadcast.sendSearch(ctx, kw, directPlay = false)
+            } else {
+                // 其它播放器没有对外搜索接口：至少把 App 拉起来（用户可在里面搜）。
+                launchMusicApp(target)
+            }
+        }
+
+        override fun onPlay(query: VoiceMediaBridge.Query) {
+            val ctx = appContext ?: return
+            val kw = query.keyword()
+            val target = voiceDefaultTarget(ctx)
+            Logx.i(
+                LogTags.MEDIA, "语音播放意图",
+                "kw" to kw, "w" to query.targetPlayType, "target" to target,
+            )
+            if (PlayTarget.isQqTarget(target)) {
+                when (query.targetPlayType) {
+                    1 -> QqBroadcast.sendPage(ctx, PAGE_MY_FAVORITE, directPlay = true)
+                    2 -> QqBroadcast.sendPage(ctx, PAGE_MUSIC_HALL, directPlay = true)
+                    else -> if (kw.isNotBlank()) {
+                        QqBroadcast.sendSearch(ctx, kw, directPlay = true)
+                    } else {
+                        voiceTransport(MediaButtonTransport.ACTION_PLAY, target)
+                    }
+                }
+            } else {
+                coldStartAndPlay(ctx, target, "语音播放意图")
+            }
+        }
+
+        override fun onCtrl(cmd: Int) {
+            val action = when (cmd) {
+                0 -> MediaButtonTransport.ACTION_PLAY
+                1 -> MediaButtonTransport.ACTION_PREVIOUS
+                2 -> MediaButtonTransport.ACTION_NEXT
+                3 -> "stop"
+                else -> return
+            }
+            val ctx = appContext ?: return
+            val target = controllableController()?.packageName?.takeIf { it.isNotBlank() }
+                ?: voiceDefaultTarget(ctx)
+            Logx.i(LogTags.MEDIA, "语音媒体控制", "cmd" to cmd, "action" to action, "target" to target)
+            voiceTransport(action, target)
+        }
+
+        override fun onCollect(favorited: Boolean) {
+            val ctx = appContext ?: return
+            // 优先走桌面媒体控制器：它知道当前收藏态，能按**目标态**下发
+            // （QQ 的三方通道只有 toggle，直接发会把已收藏的歌取消掉）。
+            if (MusicController.get().setFavoriteFromVoice(favorited)) {
+                Logx.i(LogTags.MEDIA, "语音收藏", "favorited" to favorited, "via" to "controller")
+                return
+            }
+            // 控制器没起来时的兜底：按默认媒体源直接下发（QQ 通道是 toggle）。
+            val target = controllableController()?.packageName?.takeIf { it.isNotBlank() }
+                ?: voiceDefaultTarget(ctx)
+            val ok = PlayTarget.isQqTarget(target) &&
+                QqBroadcast.sendFavorite(ctx, favorited)
+            Logx.i(
+                LogTags.MEDIA, "语音收藏",
+                "favorited" to favorited, "target" to target, "ok" to ok, "via" to "fallback",
+            )
+        }
+    }
+
+    /** QQ 音乐 `dispatcherThirdAction` 的页面索引：4=我喜欢，5=音乐馆。 */
+    private val PAGE_MY_FAVORITE = 4
+    private val PAGE_MUSIC_HALL = 5
+
+    /**
+     * 语音点播/搜索的目标包：设置页的「默认媒体源」。
+     *
+     * 没设置、没装或选的是蓝牙/USB/多媒体这类通路时，回落到 QQ 音乐
+     * （本功能的默认接管对象）。
+     */
+    private fun voiceDefaultTarget(ctx: Context): String {
+        val id = runCatching { Prefs(ctx).musicSource }.getOrNull().orEmpty()
+        val pkg = MediaSources.PRIMARY_PACKAGES[id]
+        return if (pkg.isNullOrBlank() || !isPackageInstalled(pkg)) QqBroadcast.PACKAGE else pkg
+    }
+
+    /**
+     * 语音传输控制（播放/暂停/上一首/下一首/停止）。
+     *
+     * 目标有可用会话 → 走会话传输；QQ 音乐（无会话）→ 走广播协议；
+     * 其它没会话的 → 切歌走定向媒体键，播放则拉起 App。
+     */
+    private fun voiceTransport(action: String, target: String): Boolean {
+        val c = controllableController()
+        if (c != null && c.packageName == target) {
+            return when (action) {
+                MediaButtonTransport.ACTION_PLAY -> setPlaying(true)
+                MediaButtonTransport.ACTION_PAUSE, "stop" -> setPlaying(false)
+                MediaButtonTransport.ACTION_NEXT -> {
+                    next(); true
+                }
+                MediaButtonTransport.ACTION_PREVIOUS -> {
+                    previous(); true
+                }
+                QqBroadcast.ACTION_REPLAY -> replaySession(c)
+                QqBroadcast.ACTION_FORWARD -> seekSessionRelative(c, VOICE_SEEK_STEP_MS)
+                QqBroadcast.ACTION_REWIND -> seekSessionRelative(c, -VOICE_SEEK_STEP_MS)
+                else -> false
+            }
+        }
+        if (PlayTarget.isQqTarget(target)) {
+            val ctx = appContext
+            if (action == MediaButtonTransport.ACTION_PLAY && ctx != null && !isQqWarm()) {
+                return coldStartAndPlay(ctx, target, "语音播放冷启动")
+            }
+            val ok = broadcastControl?.invoke(action) ?: false
+            Logx.i(LogTags.MEDIA, "语音媒体控制 → QQ 广播", "action" to action, "ok" to ok)
+            return ok
+        }
+        if (action == MediaButtonTransport.ACTION_PLAY) {
+            val ctx = appContext ?: return launchMusicApp(target)
+            return coldStartAndPlay(ctx, target, "语音控制冷启动")
+        }
+        return routeSkipWithoutSession(action, target)
+    }
+
+    /** QQ 音乐当前是否已有热态（活跃会话或最近收到过广播曲目）。 */
+    private fun isQqWarm(): Boolean {
+        val c = controllableController()
+        if (c != null && PlayTarget.isQqTarget(c.packageName)) return true
+        return PlayTarget.isQqTarget(MusicController.get().track?.pkg)
+    }
+
+    /** 冷启动自动起播的代数号（新指令会作废旧轮询）。 */
+    private var coldPlayGen = 0
+
+    /**
+     * 冷启动目标音乐 App 并自动起播：
+     * - QQ 音乐：走 `DispacherActivityForThird(action=5, m1=true)` 直接拉起并起播 + 开门广播 + 兜底轮询；
+     * - 网易云 / 汽水等：`launchMusicApp` 后在 6.5s 内短轮询等待 `MediaSession` 就绪并补发 `PLAY`。
+     */
+    private fun coldStartAndPlay(ctx: Context, target: String, reason: String): Boolean {
+        val c = controllableController()
+        if (c != null && c.packageName == target) {
+            return setPlaying(true)
+        }
+        if (PlayTarget.isQqTarget(target)) {
+            val ok = QqBroadcast.sendPage(ctx, PAGE_MUSIC_HALL, directPlay = true)
+            QqBroadcast.openSendDoor(ctx)
+            Logx.i(LogTags.MEDIA, "冷启动起播 → QQ 音乐馆直播", "reason" to reason, "ok" to ok)
+            if (ok) scheduleColdAutoPlay(target)
+            return ok
+        }
+        val launched = launchMusicApp(target)
+        Logx.i(LogTags.MEDIA, "冷启动起播 → 拉起第三方 App", "reason" to reason, "target" to target, "launched" to launched)
+        if (launched) scheduleColdAutoPlay(target)
+        return launched
+    }
+
+    /** 拉起后短轮询等待目标会话就绪并自动起播（已起播则提前结束）。 */
+    private fun scheduleColdAutoPlay(target: String) {
+        val gen = ++coldPlayGen
+        val delays = longArrayOf(1_200L, 2_600L, 4_500L, 6_500L)
+        delays.forEachIndexed { idx, delayMs ->
+            main.postDelayed({
+                if (gen != coldPlayGen) return@postDelayed
+                val c = controllableController()
+                if (c != null && c.packageName == target) {
+                    val state = runCatching { c.playbackState?.state }.getOrNull()
+                    if (state == PlaybackState.STATE_PLAYING) {
+                        coldPlayGen++
+                        Logx.i(LogTags.MEDIA, "冷启动自动起播：已在播放，结束轮询", "target" to target)
+                        return@postDelayed
+                    }
+                    val ok = setPlaying(true)
+                    if (!ok && PlayTarget.isQqTarget(target)) {
+                        val ctx = appContext
+                        if (ctx != null) {
+                            val bOk = QqBroadcast.sendControlBroadcast(ctx, MediaButtonTransport.ACTION_PLAY)
+                            Logx.i(LogTags.MEDIA, "冷启动自动起播：QQ 会话未接，改走后台广播 PLAY", "ok" to bOk)
+                            if (bOk) coldPlayGen++
+                            return@postDelayed
+                        }
+                    }
+                    Logx.i(LogTags.MEDIA, "冷启动自动起播：会话就绪，已下发 PLAY", "target" to target, "ok" to ok)
+                    if (ok) coldPlayGen++
+                    return@postDelayed
+                }
+                if (PlayTarget.isQqTarget(target)) {
+                    val ctx = appContext
+                    if (ctx != null) {
+                        QqBroadcast.openSendDoor(ctx)
+                        if (MusicController.get().track?.pkg == target && MusicController.get().track?.playing == true) {
+                            coldPlayGen++
+                            Logx.i(LogTags.MEDIA, "冷启动自动起播：QQ 广播已在播放", "target" to target)
+                            return@postDelayed
+                        }
+                        if (idx >= 1) QqBroadcast.sendControlBroadcast(ctx, MediaButtonTransport.ACTION_PLAY)
+                    }
+                } else if (idx == delays.lastIndex) {
+                    // 末次兜底：若目标仍未暴露 MediaSession，定向发一次媒体播放键
+                    sendOrderedMediaButton(target, KeyEvent.KEYCODE_MEDIA_PLAY)
+                    Logx.i(LogTags.MEDIA, "冷启动自动起播：末次兜底定向播放键", "target" to target)
+                }
+            }, delayMs)
+        }
+    }
+
+    /** 语音「重播 / 再听一遍」：把当前会话进度拉回 0 并确保起播。 */
+    private fun replaySession(c: MediaController): Boolean {
+        val ok = runCatching {
+            c.transportControls.seekTo(0L)
+            c.transportControls.play()
+            true
+        }.getOrDefault(false)
+        Logx.i(LogTags.MEDIA, "语音媒体控制：会话重播", "pkg" to c.packageName, "ok" to ok)
+        return ok
+    }
+
+    /** 语音「快进 / 快退」：按当前进度相对跳转（无进度时回落 fastForward/rewind）。 */
+    private fun seekSessionRelative(c: MediaController, deltaMs: Long): Boolean {
+        val ok = runCatching {
+            val state = c.playbackState
+            val pos = state?.position ?: -1L
+            if (pos >= 0L) {
+                val dur = c.metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
+                val target = (pos + deltaMs).let { t ->
+                    when {
+                        t < 0L -> 0L
+                        dur > 0L && t > dur -> (dur - 1_000L).coerceAtLeast(0L)
+                        else -> t
+                    }
+                }
+                c.transportControls.seekTo(target)
+            } else if (deltaMs >= 0L) {
+                c.transportControls.fastForward()
+            } else {
+                c.transportControls.rewind()
+            }
+            true
+        }.getOrDefault(false)
+        Logx.i(
+            LogTags.MEDIA, "语音媒体控制：会话快进/快退",
+            "pkg" to c.packageName, "deltaMs" to deltaMs, "ok" to ok,
+        )
+        return ok
+    }
+
+    private val VOICE_SEEK_STEP_MS = 15_000L
+
     /** 按设置页开关启动 OEM 媒体桥（`session_bridge_enabled`，默认 false）。 */
     private fun startBridgeIfEnabled() {
         val ctx = appContext ?: return
@@ -2067,7 +2357,11 @@ class MusicSessionTracker private constructor() {
         }
         Logx.i(LogTags.MEDIA, "OEM 媒体桥启用，开始注册到原车媒体中心")
         OfficialMediaBridge.setNativeSourcePlaying(nativeSourcePlaying())
+        OfficialMediaBridge.setControlTarget(voiceDefaultTarget(ctx))
         OfficialMediaBridge.start(ctx, mediaBridgeCommands) { onBridgeChanged() }
+        // 语音通道与方控桥同开关：向 mediacenter 声明 {-2,6}，
+        // 让小咔的「播放某某 / 搜索」越过爱趣听落到桌面（见 VoiceMediaBridge）。
+        VoiceMediaBridge.start(ctx, voiceSink)
     }
 
     /**
@@ -2087,12 +2381,15 @@ class MusicSessionTracker private constructor() {
             bridgeEnabled = false
             Logx.i(LogTags.MEDIA, "OEM 媒体桥关闭（设置页切换，即时生效）")
             OfficialMediaBridge.stop()
+            VoiceMediaBridge.stop()
             return
         }
         bridgeEnabled = true
         Logx.i(LogTags.MEDIA, "OEM 媒体桥启用（设置页切换，即时生效），开始注册到原车媒体中心")
         OfficialMediaBridge.setNativeSourcePlaying(nativeSourcePlaying())
+        OfficialMediaBridge.setControlTarget(voiceDefaultTarget(ctx))
         OfficialMediaBridge.start(ctx, mediaBridgeCommands) { onBridgeChanged() }
+        VoiceMediaBridge.start(ctx, voiceSink)
         // 新注册的桥手上还没有任何播放信息，先推一帧当前会话，仪表不用等下一个 tick
         main.post { syncBridge(force = true) }
     }

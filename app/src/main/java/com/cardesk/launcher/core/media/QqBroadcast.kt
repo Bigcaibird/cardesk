@@ -1,5 +1,6 @@
 package com.cardesk.launcher.core.media
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -8,12 +9,12 @@ import com.cardesk.launcher.core.log.LogTags
 import com.cardesk.launcher.core.log.Logx
 
 /**
- * QQ 音乐车机版的**广播协议**（第126轮）。
+ * QQ 音乐车机版的**广播协议**。
  *
  * ## 背景：为什么不能用标准 MediaSession
  *
  * 真车（领克 dcy11 / Android 9）诊断包实测：QQ 音乐车机版在会话枚举里
- * **一次都没出现过**。第126轮在模拟器上装了真的 `com.tencent.qqmusiccar`
+ * **一次都没出现过**。在模拟器上装了真的 `com.tencent.qqmusiccar`
  * 1.9.8.22 反编译 + 实测，才看清它到底做了什么：
  *
  * ```
@@ -177,10 +178,27 @@ object QqBroadcast {
     /** 下一首。 */
     const val CMD_NEXT = 3
 
-    /** 停止。 */
+    /** 停止（QQ controlPlay switch 无 case 9，m0=1 暂停可立即停播）。 */
     const val CMD_STOP = 9
 
-    // ---------------------------------------------------------------- ① 收藏（第一九五轮）
+    /** 快进（controlPlay case 7，m1=秒数）。 */
+    const val CMD_SEEK_FORWARD = 7
+
+    /** 快退（controlPlay case 8，m1=秒数；超长秒数会 clamp 到 0 实现重播）。 */
+    const val CMD_SEEK_BACK = 8
+
+    /** 动作名：快进 / 快退 / 重播。 */
+    const val ACTION_FORWARD = "forward"
+    const val ACTION_REWIND = "rewind"
+    const val ACTION_REPLAY = "replay"
+
+    /** 默认快进/快退步长（秒）。 */
+    const val DEFAULT_SEEK_SECONDS = 15
+
+    /** 广播通道 `action=8`：进搜索页（`search_key` 必须是 Base64）。 */
+    const val ACTION_SEARCH = 8
+
+    // ① 收藏
 
     /**
      * 收藏当前歌曲。
@@ -205,7 +223,7 @@ object QqBroadcast {
     /** 取消收藏当前歌曲（见 [CMD_FAVORITE]）。 */
     const val CMD_UNFAVORITE = 6
 
-    // ---------------------------------------------------------------- ② 播放模式（第一九五轮）
+    // ② 播放模式
 
     /**
      * 单曲循环。
@@ -228,7 +246,7 @@ object QqBroadcast {
     /** 「打开允许对外发送」开关。 */
     const val CMD_ALLOW_SEND_OUTSIDE = 100
 
-    // ---------------------------------------------------------------- 动作名（第一九五轮）
+    // 动作名
 
     /** 动作名：收藏当前歌曲。 */
     const val ACTION_FAVORITE = "favorite"
@@ -295,7 +313,7 @@ object QqBroadcast {
         /**
          * 收藏态（`key_is_fav`；-1 = 这条广播里没有）。
          *
-         * ## 出处（第一九五轮逆向 `com.tencent.qqmusiccar` 1.9.8.22 得到）
+         * ## 出处（逆向 `com.tencent.qqmusiccar` 1.9.8.22 得到）
          *
          * `BroadcastSenderCenterForThird.putSongInfo()`：
          *
@@ -363,7 +381,7 @@ object QqBroadcast {
     }
 
     /**
-     * 只取广播里的 `command.method`（第128轮，纯逻辑，可单测）。
+     * 只取广播里的 `command.method`（纯逻辑，可单测）。
      *
      * ## 为什么单独要一个函数
      *
@@ -464,7 +482,7 @@ object QqBroadcast {
      * `0=PLAY 1=PAUSE 2=PREVIOUS 3=NEXT`，广播通道的 action 码与
      * URI 通道的 `m0` 完全一致。
      *
-     * 第一九五轮新增（同样走 URI 通道的 `action=20`）：
+     * （同样走 URI 通道的 `action=20`）：
      *
      * | 动作 | 码 | QQ 音乐那边 |
      * |---|---|---|
@@ -483,7 +501,10 @@ object QqBroadcast {
         "pause" -> CMD_PAUSE
         "next" -> CMD_NEXT
         "previous" -> CMD_PREVIOUS
-        "stop" -> CMD_STOP
+        // QQ 的 controlPlay switch 没有 case 9，m0=1（暂停）可立即停播。
+        "stop" -> CMD_PAUSE
+        ACTION_FORWARD -> CMD_SEEK_FORWARD
+        ACTION_REWIND -> CMD_SEEK_BACK
         ACTION_FAVORITE -> CMD_FAVORITE
         ACTION_UNFAVORITE -> CMD_UNFAVORITE
         MODE_REPEAT_ONE -> MODE_SONG_REPEAT
@@ -501,7 +522,13 @@ object QqBroadcast {
      * 别的 action 在这个 URI 里只会「打开 QQ 音乐的某个页面」。
      */
     fun controlUri(action: String): String? {
+        if (action == ACTION_REPLAY) {
+            return "$SCHEME://?action=$URI_ACTION_CONTROL&m0=$CMD_SEEK_BACK&m1=36000"
+        }
         val code = commandFor(action) ?: return null
+        if (code == CMD_SEEK_FORWARD || code == CMD_SEEK_BACK) {
+            return "$SCHEME://?action=$URI_ACTION_CONTROL&m0=$code&m1=$DEFAULT_SEEK_SECONDS"
+        }
         return "$SCHEME://?action=$URI_ACTION_CONTROL&m0=$code"
     }
 
@@ -543,7 +570,26 @@ object QqBroadcast {
     }
 
     /**
-     * 收藏 / 取消收藏当前歌曲（第一九五轮）。
+     * 通过**定向广播**给正在运行的 QQ 音乐下发 `action=20` 控制命令（不拉起界面到前台）。
+     *
+     * `BroadcastReceiverCenterForThird` 直接监听 `ACTION_VIEW` + `qqmusiccar://?action=20&m0=…`，
+     * QQ 已在运行时定向广播即可直接命中 `controlPlay()`，既生效又不打断当前界面。
+     */
+    fun sendControlBroadcast(context: Context, action: String): Boolean {
+        val uri = controlUri(action) ?: return false
+        return runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(uri))
+                .setPackage(PACKAGE)
+            context.applicationContext.sendBroadcast(intent)
+            true
+        }.getOrElse {
+            Logx.w(LogTags.MEDIA, "给 QQ 音乐发后台控制广播失败", it, "action" to action, "uri" to uri)
+            false
+        }
+    }
+
+    /**
+     * 收藏 / 取消收藏当前歌曲。
      *
      * 走 ③ 号 URI 通道：`qqmusiccar://?action=20&m0=5`（收藏）/ `&m0=6`（取消）。
      *
@@ -595,7 +641,7 @@ object QqBroadcast {
         sendControl(context, if (favorited) ACTION_FAVORITE else ACTION_UNFAVORITE)
 
     /**
-     * 切播放模式（第一九五轮）。
+     * 切播放模式。
      *
      * 走 ③ 号 URI 通道：`qqmusiccar://?action=20&m0=101|103|105`
      * （单曲循环 / 列表循环 / 随机播放）。
@@ -605,10 +651,86 @@ object QqBroadcast {
      */
     fun sendPlayMode(context: Context, mode: String): Boolean = sendControl(context, mode)
 
+    // ---------------------------------------------------------------- 语音点播
+
+    /** QQ 音乐的第三方入口 Activity（收 `com.tencent.qqmusiccar.action`，exported）。 */
+    private const val DISPATCHER_ACTIVITY =
+        "com.tencent.qqmusiccar.app.activity.DispacherActivityForThird"
+
+    /**
+     * 把一条第三方命令**启动到 QQ 的 DispacherActivityForThird**（而不是发广播）。
+     *
+     * 为什么不发广播：`BroadcastReceiverCenterForThird` 是清单接收器，
+     * 对**已停止（force-stop / 从未启动）**的包，系统不会投递广播 ——
+     * 语音点播时 QQ 往往没在跑，广播会落空。
+     * `DispacherActivityForThird` 是 exported Activity，startActivity 一定能进去，
+     * 而且它内部会把命令转成广播/直达 AppStarterActivity（见其 onCreate：
+     * `checkString(action)` → `gotoNextByAction`），顺带把 QQ 拉起来。
+     */
+    private fun startDispatcher(
+        context: Context,
+        action: Int,
+        fill: Intent.() -> Unit,
+    ): Boolean = runCatching {
+        val intent = Intent(ACTION_TO_QQ)
+            .setComponent(ComponentName(PACKAGE, DISPATCHER_ACTIVITY))
+            .putExtra(EXTRA_ACTION, action)
+            .putExtra(EXTRA_PULL_FROM, DEFAULT_PULL_FROM)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .also(fill)
+        context.applicationContext.startActivity(intent)
+        true
+    }.getOrElse {
+        Logx.w(LogTags.MEDIA, "给 QQ 音乐发第三方命令失败", it, "action" to action)
+        false
+    }
+
+    /**
+     * 让 QQ 音乐**按关键词搜索**（语音点播的落点）。
+     *
+     * 命令码 `action=8`（= `open_the_first_page` 的搜索页），
+     * `dispatcherThirdAction` 按 **Base64** 解码 `search_key`
+     * 成 `search_word` 并进 `SearchFragment`（明文不会生效）。
+     *
+     * @param directPlay true = 直接进播放页起播首条结果；false = 只停在搜索结果页
+     * @return 是否真的发出去了
+     */
+    fun sendSearch(context: Context, keyword: String, directPlay: Boolean): Boolean {
+        val key = android.util.Base64.encodeToString(
+            keyword.trim().toByteArray(Charsets.UTF_8),
+            android.util.Base64.NO_WRAP,
+        )
+        val ok = startDispatcher(context, ACTION_SEARCH) {
+            putExtra("search_key", key)
+            putExtra("m1", directPlay)
+        }
+        Logx.i(
+            LogTags.MEDIA, "QQ 音乐语音搜索",
+            "keyword" to keyword, "directPlay" to directPlay, "ok" to ok,
+        )
+        return ok
+    }
+
+    /**
+     * 打开 QQ 音乐的固定页面（语音「播放我喜欢」等）。
+     *
+     * 页面索引就是 `dispatcherThirdAction` 的 `open_the_first_page`：
+     * 2=最近播放 3=本地音乐 4=我喜欢 5=音乐馆 7=排行榜 8=搜索 9=自建歌单。
+     *
+     * @param directPlay 页面里是否直接起播（m1）
+     */
+    fun sendPage(context: Context, page: Int, directPlay: Boolean): Boolean {
+        val ok = startDispatcher(context, page) {
+            putExtra("m1", directPlay)
+        }
+        Logx.i(LogTags.MEDIA, "QQ 音乐语音页面", "page" to page, "directPlay" to directPlay, "ok" to ok)
+        return ok
+    }
+
     // ---------------------------------------------------------------- 采纳门
 
     /**
-     * 这条 QQ 广播**要不要采纳**（第126轮；第128轮加「当前媒体源」，纯逻辑，可单测）。
+     * 这条 QQ 广播**要不要采纳**（；加「当前媒体源」，纯逻辑，可单测）。
      *
      * ## 为什么不能只看「当前绑定的会话是不是 QQ 音乐」
      *
@@ -621,9 +743,9 @@ object QqBroadcast {
      * `CarDesk/Media: 忽略 QQ 歌词广播（当前会话不是 QQ 音乐） boundPkg=`
      * —— 广播明明到了，就是被这道门挡掉的。
      *
-     * ## 第128轮：真车诊断包把这个假设**证伪**了
+     * ## 真车诊断包把这个假设**证伪**了
      *
-     * 第126轮在这段注释里写「真车上的实际情况（`default_music_source_v1=qq`）」——
+     * 在这段注释里写「真车上的实际情况（`default_music_source_v1=qq`）」——
      * **这是错的**。2026-11-06 的真车诊断包（1.0.1130 / 4226）实测：
      *
      * ```
@@ -671,14 +793,14 @@ object QqBroadcast {
     }
 
     /**
-     * 用户**是不是**把 QQ 音乐选成了媒体源（第128轮，纯逻辑，可单测）。
+     * 用户**是不是**把 QQ 音乐选成了媒体源（纯逻辑，可单测）。
      *
      * 「默认媒体源」和「当前媒体源」任一命中即可 —— 理由见 [shouldAccept]。
      *
      * 这个判断要同时用在两个地方：
      * - **采纳广播**（[shouldAccept]）；
      * - **开门广播**（`action=100`，让 QQ 音乐开始往外挂曲目）。
-     *   第126轮的开门广播只看「默认媒体源」，真车上因此一次都没发出去。
+     * 的开门广播只看「默认媒体源」，真车上因此一次都没发出去。
      */
     fun isQqSelected(defaultSourceId: String?, currentSourceId: String?): Boolean =
         defaultSourceId == MediaSources.QQ_ID || currentSourceId == MediaSources.QQ_ID

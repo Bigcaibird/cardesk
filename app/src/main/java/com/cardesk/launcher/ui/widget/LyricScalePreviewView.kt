@@ -6,7 +6,6 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.view.View
-import com.cardesk.launcher.core.Skin
 import com.cardesk.launcher.core.media.CenterLyricPalette
 import com.cardesk.launcher.core.media.LyricAnchor
 import com.cardesk.launcher.core.media.LyricBlockLayout
@@ -15,7 +14,7 @@ import com.cardesk.launcher.core.media.LyricSizeTier
 import com.cardesk.launcher.ui.pages.ScenePage
 
 /**
- * 设置页里的「首页中央歌词」**预览条**（第 115 轮；第 117 轮改成跟布局联动）。
+ * 设置页里的「首页中央歌词」**预览条**（；成跟布局联动）。
  *
  * 画的是**桌面正中那块歌词的缩小版**：同样的行数、同样的字号比例、同样的行距、
  * 同样的配色档、同样的居中规则 —— 拖滑杆、换布局时能立刻看到「长什么样」。
@@ -267,10 +266,18 @@ class LyricScalePreviewView(context: Context) : View(context) {
                 "第二句 风雨里追赶",
                 "第三句 我们都曾勇敢地往前走",
             )
-            // KTV 两行：当前句 / 下一句（当前句在上）
+            // KTV 两行：成对的两句（第一句在左上、第二句在右下）
             LyricLayout.KTV -> listOf(
-                "当前句 我们都曾勇敢地往前走",
-                "下一句 直到看见远方的灯火",
+                "第一句 我们都曾勇敢地往前走",
+                "第二句 直到看见远方的灯火",
+            )
+            // 词板 / 环形 / 云阶 / 落点 / 花火：预览里都按单句画
+            LyricLayout.BOARD,
+            LyricLayout.RING,
+            LyricLayout.STAGGER,
+            LyricLayout.CADENZA,
+            LyricLayout.HANABI -> listOf(
+                "我们都曾勇敢地往前走",
             )
         }
     }

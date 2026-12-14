@@ -11,9 +11,12 @@ import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.PlaybackState
 import android.net.Uri
+import android.os.Binder
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.Parcel
+import android.os.Parcelable
 import android.os.SystemClock
 import com.cardesk.launcher.core.log.LogTags
 import com.cardesk.launcher.core.log.Logx
@@ -27,7 +30,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 /**
- * OEM（Ecarx / IP753）原车 **MediaCenter** 注册桥（第八十七轮，从 UNI `OfficialMediaBridge` 移植）。
+ * OEM（Ecarx / IP753）原车 **MediaCenter** 注册桥（从 UNI `OfficialMediaBridge` 移植）。
  *
  * ## 为什么需要它
  *
@@ -85,6 +88,30 @@ object OfficialMediaBridge {
             origin: MediaKeyPolicy.Origin,
             sourceAlive: Boolean,
         ): Boolean
+
+        /** 语音/原车切播放模式（0=列表循环 1=单曲循环 2=随机播放）。 */
+        fun setLoopMode(loopMode: Int, source: String): Boolean = false
+
+        /** 语音/原车收藏或取消收藏（favorited=目标收藏态）。 */
+        fun setFavorite(favorited: Boolean, source: String): Boolean = false
+    }
+
+    /** 收藏 / 播放模式的不可变快照（供 Binder 线程同步只读，绝不阻塞）。 */
+    data class ActionState(
+        val supportCollect: Boolean,
+        val collected: Boolean,
+        val supportLoopMode: Boolean,
+        /** OEM 协议码：0=列表循环 1=单曲循环 2=随机播放。 */
+        val loopMode: Int,
+    ) {
+        companion object {
+            val EMPTY = ActionState(
+                supportCollect = false,
+                collected = false,
+                supportLoopMode = false,
+                loopMode = 0,
+            )
+        }
     }
 
     // ---------------------------------------------------------------- 原车常量
@@ -96,6 +123,8 @@ object OfficialMediaBridge {
     private const val SERVICE_PACKAGE = "ecarx.xsf.mediacenter"
     private const val SERVICE_CLASS = "ecarx.xsf.mediacenter.MediaCenterService"
     private const val SERVICE_INTERFACE = "ecarx.xsf.mediacenter.IMediaCenterSvc"
+    private const val AIDL_CLIENT_INTERFACE = "ecarx.xsf.mediacenter.IMusicClient"
+    private const val AIDL_PLAYBACK_INTERFACE = "ecarx.xsf.mediacenter.IMusicPlaybackInfo"
 
     /** 在线音乐源类型 = 6（与 [MediaBridgePolicy.ONLINE_SOURCE_TYPE] 同源）。 */
     private const val ONLINE = MediaBridgePolicy.ONLINE_SOURCE_TYPE
@@ -147,7 +176,7 @@ object OfficialMediaBridge {
     private var running = false
 
     /**
-     * **兜底的方控目标包名**（第128轮）。
+     * **兜底的方控目标包名**。
      *
      * 没有样本（没拿到歌名）时，方控要发给谁 —— 由「用户选的媒体源」决定
      * （例如用户选了 QQ 音乐 → `com.tencent.qqmusiccar`）。
@@ -160,7 +189,7 @@ object OfficialMediaBridge {
     private var controlTarget: String = ""
 
     /**
-     * 最后见过的**可桥接**来源包名（第203轮）。
+     * 最后见过的**可桥接**来源包名。
      *
      * 样本会随屏幕熄灭 / 会话重建被清空，方控回调这时不能因此把目标也丢掉；
      * 只记录真正可桥接的来源（三方在线播放器 / 系统蓝牙音乐），
@@ -194,7 +223,7 @@ object OfficialMediaBridge {
     private var lastCallback = ""
 
     /**
-     * 已经**主动 claim 过**的目标包名（第一百三十五轮）。
+     * 已经**主动 claim 过**的目标包名。
      *
      * 空 = 还没 claim 过。
      *
@@ -206,7 +235,7 @@ object OfficialMediaBridge {
     private var claimTarget: String = ""
 
     /**
-     * **车机自带音源**（爱趣听一类）是不是正在放（第一百三十五轮）。
+     * **车机自带音源**（爱趣听一类）是不是正在放。
      *
      * 由 [MusicSessionTracker] 每轮重扫时同步。
      *
@@ -226,8 +255,12 @@ object OfficialMediaBridge {
     @Volatile
     private var sample = Sample.EMPTY
 
+    /** 收藏态 / 播放模式缓存：同步 getter 只读它（供小咔查询当前模式与收藏态）。 */
+    @Volatile
+    private var actionState = ActionState.EMPTY
+
     /**
-     * **会话**来源的采样（第126轮：桥有两个来源了）。
+     * **会话**来源的采样（桥有两个来源了）。
      *
      * 以前只有一个 [sample]，会话没了就 2.5s 后清空。
      * 现在拆成两个：**会话** 与 **广播**（QQ 音乐那种不发布会话的），
@@ -237,7 +270,7 @@ object OfficialMediaBridge {
     private var sessionSample = Sample.EMPTY
 
     /**
-     * **广播**来源的采样（第126轮）。
+     * **广播**来源的采样。
      *
      * QQ 音乐车机版不发布可用的 MediaSession（`metadata: null` + `state=0`），
      * 它只能靠自己的三方广播把歌名 / 歌手 / 进度告诉我们。
@@ -248,7 +281,7 @@ object OfficialMediaBridge {
     private var broadcastSample = Sample.EMPTY
 
     /**
-     * **我们自己拿到的封面**（第134轮）：仪表要的封面 Uri（`content://` 字符串）。
+     * **我们自己拿到的封面**：仪表要的封面 Uri（`content://` 字符串）。
      *
      * 什么时候才用得上：
      * - 会话**只给位图、不给 Uri**（拿不到 Uri）；
@@ -418,7 +451,7 @@ object OfficialMediaBridge {
     }
 
     /**
-     * 设置**兜底的方控目标**（第128轮）。
+     * 设置**兜底的方控目标**。
      *
      * 由 [MusicSessionTracker] 定期同步：把「用户当前选的媒体源」
      * 翻译成包名交给桥。这样**没有歌名时**方控也有地方可去。
@@ -430,7 +463,7 @@ object OfficialMediaBridge {
         if (next == controlTarget) return
         controlTarget = next
         Logx.i(LogTags.MEDIA, "OEM 媒体桥兜底方控目标已更新", "target" to next)
-        // 第135轮：目标换成一个**三方在线播放器**时，主动 claim 一次
+        // 目标换成一个**三方在线播放器**时，主动 claim 一次
         // （「启用即 claim」的同款动作 —— 见 [claimIfNeeded]）。
         //
         // 必须在 worker 上做：claim 是同步 Binder 调用。
@@ -438,7 +471,7 @@ object OfficialMediaBridge {
     }
 
     /**
-     * 同步「车机自带音源（爱趣听一类）是不是活跃」（第一百三十五轮；修复：活跃时主动注销让出方控）。
+     * 同步「车机自带音源（爱趣听一类）是不是活跃」（；修复：活跃时主动注销让出方控）。
      *
      * 由 [MusicSessionTracker] 在会话绑定/重扫时同步。
      * - 变为 `true` 时：**主动 `unregister`**，让原车 `MediaCenterServiceManager` 把
@@ -472,7 +505,7 @@ object OfficialMediaBridge {
     }
 
     /**
-     * 用**广播**同步给原车（第126轮）。
+     * 用**广播**同步给原车。
      *
      * ## 为什么要多这一条路
      *
@@ -518,7 +551,7 @@ object OfficialMediaBridge {
             position = positionMs.coerceAtLeast(0L),
             duration = durationMs.coerceAtLeast(0L),
             launch = launchIntentFor(ctx, source),
-            // 第134轮：广播来源没有自己的封面字段，封面由 [updateArtwork] 补
+            // 广播来源没有自己的封面字段，封面由 [updateArtwork] 补
             // （我们自己的封面搜索结果）。songKey 要和 [MusicController] 推过来的一致，
             // 否则迟到的封面会被当成「不是这一首的」丢掉。
             artwork = "",
@@ -528,7 +561,7 @@ object OfficialMediaBridge {
     }
 
     /**
-     * 上报「我们自己拿到的封面」（第134轮）。
+     * 上报「我们自己拿到的封面」。
      *
      * ## 为什么要这条
      *
@@ -600,7 +633,7 @@ object OfficialMediaBridge {
     }
 
     /**
-     * 清掉广播来源的采样（第126轮）。
+     * 清掉广播来源的采样。
      *
      * 场景：QQ 音乐已经停了 / 切走了，但广播样本还留着 → 仪表上一直显示
      * 上一首 QQ 音乐的歌名，而且原车的播放权可能还被我们占着。
@@ -636,7 +669,7 @@ object OfficialMediaBridge {
         cancelEmptySource()
         waitingForSource = false
         sample = next
-        // 第203轮：记住最后可桥接的来源。样本被清空后，方控仍能把切歌转给它。
+        // 记住最后可桥接的来源。样本被清空后，方控仍能把切歌转给它。
         if (next.available && MediaBridgePolicy.isBridgeable(next.source)) {
             lastBridgeableSource = next.source
         }
@@ -675,10 +708,10 @@ object OfficialMediaBridge {
         "playClaimed" to playClaimed,
         "bound" to bound,
         "sourceType" to if (sample.available) ONLINE else -1,
-        // 第126轮：原车现在看到的到底是**哪个来源**的曲目。
+        // 原车现在看到的到底是**哪个来源**的曲目。
         // 「方控控不到 QQ 音乐」时，这一行能一眼看出是广播来源还是会话来源。
         "controlTarget" to controlTarget,
-        // 第203轮：样本清空后，方控回退用的最后已知来源。
+        // 样本清空后，方控回退用的最后已知来源。
         "lastBridgeableSource" to lastBridgeableSource,
         "sourceKind" to when (
             MediaBridgePolicy.pickSource(sessionSample.available, broadcastSample.available)
@@ -689,10 +722,10 @@ object OfficialMediaBridge {
         },
         "source" to sample.source,
         "title" to sample.title,
-        // 第134轮：封面（仪表有没有图）—— 真车排障第一眼要看的就是这两行。
+        // 封面（仪表有没有图）—— 真车排障第一眼要看的就是这两行。
         "artwork" to sample.artwork.take(96),
         "artworkSource" to artworkSourceOf(),
-        // 第135轮：方控有没有真的被我们接管 —— 真车排障第一眼要看的就是这两行。
+        // 方控有没有真的被我们接管 —— 真车排障第一眼要看的就是这两行。
         //
         // `claimTarget` 空 = 从来没接管过（方控还在原车爱趣听那边）；
         // `callbackCount=0` = 原车一次按键都没给我们（接管没成功）。
@@ -769,15 +802,32 @@ object OfficialMediaBridge {
             client = Proxy.newProxyInstance(sdkLoader, arrayOf(cType), InvocationHandler { p, m, a ->
                 if (session == generation) clientValue(p, m, a) else defaultValue(m.returnType)
             })
-            // IP753 把 SDK 里 legacy IMusicClient 包装类的构造器声明成 package-private
-            //（包装类本身是 public），所以必须 getDeclaredConstructor + setAccessible。
-            val wrapClient = Class.forName("$SDK_PACKAGE.MusicClientWrapper", true, sdkLoader)
-                .getDeclaredConstructor(cType)
-            wrapClient.isAccessible = true
-            wireClient = wrapClient.newInstance(client)
-            wirePlayback = Class.forName("$SDK_PACKAGE.PlaybackInfoWrapper", true, sdkLoader)
-                .getConstructor(pType)
-                .newInstance(playback)
+            // 优先直接以 AIDL Binder 实现 IMusicClient / IMusicPlaybackInfo：
+            // legacy MusicClientWrapper(IMusicClient) / PlaybackInfoWrapper(IMusicPlaybackInfo)
+            // 会把 onReplay / onExit / onCollect / onMediaCenterFocusChanged / isSupportCollect /
+            // isCollected 全部拦成 "old interface not support" 返回 false。
+            // 直走 AIDL Stub.asInterface(binder) 可完整响应全部 26+29 个原车事务。
+            val aidlReady = runCatching {
+                val aidlPlaybackBinder = createAidlPlaybackBinder(session)
+                val aidlClientBinder = createAidlClientBinder(session, aidlPlaybackBinder)
+                wirePlayback = Class.forName("$AIDL_PLAYBACK_INTERFACE\$Stub", true, sdkLoader)
+                    .getMethod("asInterface", IBinder::class.java)
+                    .invoke(null, aidlPlaybackBinder)
+                wireClient = Class.forName("$AIDL_CLIENT_INTERFACE\$Stub", true, sdkLoader)
+                    .getMethod("asInterface", IBinder::class.java)
+                    .invoke(null, aidlClientBinder)
+                wireClient != null && wirePlayback != null
+            }.getOrDefault(false)
+            if (!aidlReady) {
+                // 兜底回退旧包装类
+                val wrapClient = Class.forName("$SDK_PACKAGE.MusicClientWrapper", true, sdkLoader)
+                    .getDeclaredConstructor(cType)
+                wrapClient.isAccessible = true
+                wireClient = wrapClient.newInstance(client)
+                wirePlayback = Class.forName("$SDK_PACKAGE.PlaybackInfoWrapper", true, sdkLoader)
+                    .getConstructor(pType)
+                    .newInstance(playback)
+            }
 
             val serviceLoader = sdkLoader
             // 先落到局部 val：`connection` 是可变属性，直接当参数用 Kotlin 不允许智能转换
@@ -850,7 +900,7 @@ object OfficialMediaBridge {
             reason = "车机自带音源使用中，已让出方控"
             return
         }
-        // 第128轮：**不再要求有样本**。
+        // **不再要求有样本**。
         // 「有没有歌名」与「能不能注册」是两件事 —— 卡住注册就等于
         // 原车永远不把方向盘方控交给我们（真车诊断包：bound=true 但
         // registered=false，callbackCount=0，registerMusic 一次都没被调用过）。
@@ -861,7 +911,7 @@ object OfficialMediaBridge {
             reason = if (registered) "" else "原车媒体注册未返回令牌"
             if (registered) {
                 invoke("updateMediaSourceTypeList", token, intArrayOf(ONLINE))
-                // 第135轮：注册成功就**主动 claim 一次**（对齐「启用即 claim」）。
+                // 注册成功就**主动 claim 一次**（对齐「启用即 claim」）。
                 //
                 // 没有这一步，「没打开播放器」时原车认为当前音源还是爱趣听 →
                 // 方控不交给我们 → 按键落进空里 → 原车自己把爱趣听拉起来
@@ -878,7 +928,7 @@ object OfficialMediaBridge {
     }
 
     /**
-     * **主动 claim 一次**（第一百三十五轮）：`requestPlay` + `updateCurrentSourceType`。
+     * **主动 claim 一次**：`requestPlay` + `updateCurrentSourceType`。
      *
      * ## 这一步在原车那边意味着什么
      *
@@ -960,7 +1010,7 @@ object OfficialMediaBridge {
             return
         }
         // 注册**不依赖样本**：先把「我是一个在线音乐源」这件事告诉原车，
-        // 原车才把方向盘方控交给我们（第128轮）。
+        // 原车才把方向盘方控交给我们。
         // 若刚从车机自带音源切出且三方并未实际开播，等待防抖窗口结束再注册（防爱趣听切歌瞬间误抢占）。
         if (!registered && apiReady) {
             if (next.playing) {
@@ -973,7 +1023,7 @@ object OfficialMediaBridge {
         }
         if (!registered) return
         if (!next.available) {
-            // 没有样本（第128轮）：**不注销**。
+            // 没有样本：**不注销**。
             // 老实现在这里 `release()` —— 一注销，原车就把方控收回去了，
             // 于是「注册上了但按键不来」，比没注册更难查。
             // 现在只把播放态报成「没在放」，歌名/仪表等拿到广播再说。
@@ -1008,7 +1058,7 @@ object OfficialMediaBridge {
                 )
             }
             if (acquire) {
-                // 第135轮：`playClaimed` 的语义改成「**曾经成功接管过**」，
+                // `playClaimed` 的语义改成「**曾经成功接管过**」，
                 // 失败时**不清零** —— 之前一次成功的接管不该被后面一次
                 // 失败的重试抹掉（真车排障要看的是「接管过没有」）。
                 val claimed = runCatching { (invoke("requestPlay", token) as? Boolean) == true }
@@ -1070,7 +1120,7 @@ object OfficialMediaBridge {
         val current = sample
         return when (method.name) {
             "getCurrentProgress" -> current.position
-            // 第128轮：**已注册就是在线音乐源**。
+            // **已注册就是在线音乐源**。
             // 老实现在没样本时返回 -1，等于告诉原车「这个源不可用」——
             // 原车就不会把方向盘方控交给我们。
             "getCurrentSourceType" -> if (current.available || registered) ONLINE else -1
@@ -1090,24 +1140,15 @@ object OfficialMediaBridge {
             "onPrevious" -> dispatch("previous")
             "onPlay" -> dispatch("play")
             "onPause" -> dispatch("pause")
+            "onForward" -> dispatch("forward")
+            "onRewind" -> dispatch("rewind")
+            "onLoopModeChange" -> dispatchLoopMode((args?.getOrNull(0) as? Number)?.toInt() ?: 0)
+            "onReplay" -> dispatch("replay")
+            "onExit" -> dispatch("stop")
+            // 语音/媒体卡片的「收藏」也走当前音乐客户端（IMusicClient.onCollect(type, isCollect)）。
+            "onCollect" -> dispatchFavorite((args?.getOrNull(1) as? Boolean) ?: true)
             "onMediaCenterFocusChanged" -> {
-                val owner = args?.firstOrNull() as? String
-                val selfPkg = context?.packageName
-                if (!owner.isNullOrBlank() && owner != selfPkg) {
-                    Logx.i(LogTags.MEDIA, "OEM 媒体桥：焦点被其他音源接管", "owner" to owner)
-                    claimTarget = ""
-                    playClaimed = false
-                    if (MediaBridgePolicy.isForeignFocusOwner(owner)) {
-                        worker.execute {
-                            if (running && registered) {
-                                Logx.i(LogTags.MEDIA, "OEM 媒体桥：原车自带音源接管焦点，主动注销让出方控", "owner" to owner)
-                                release()
-                                reason = "车机自带音源使用中，已让出方控"
-                                notifyChanged()
-                            }
-                        }
-                    }
-                }
+                handleFocusChanged(args?.firstOrNull() as? String)
                 null
             }
             "onSourceSelected" -> (args != null && args.isNotEmpty() &&
@@ -1121,7 +1162,7 @@ object OfficialMediaBridge {
     private fun playbackValue(proxy: Any, method: Method, args: Array<Any?>?): Any? {
         objectMethod(proxy, method, args)?.let { return it }
         val s = sample
-        // 第134轮：**先看是不是取封面的 getter**。
+        // **先看是不是取封面的 getter**。
         //
         // 原车 SDK：`IMediaInfo#getArtwork()` / `IMusicPlaybackInfo#getArtwork()`
         // 都返回 `android.net.Uri`；我们以前压根没实现 → defaultValue → null
@@ -1146,6 +1187,11 @@ object OfficialMediaBridge {
             "getPlayingItemPositionInQueue" -> 0
             "getSourceType" -> ONLINE
             "getPlaybackStatus" -> MediaBridgePolicy.wirePlayback(s.playing)
+            "getLoopMode" -> actionState.loopMode
+            "isSupportCollect" -> actionState.supportCollect
+            "isCollected" -> actionState.collected
+            "isSupportLoopModeSwitch" -> actionState.supportLoopMode
+            "isSupportVrCtrlPlayStatus" -> true
             "getLaunchIntent" -> s.launch
             "getCurrentLyricSentence", "getLyricContent", "getRadioFrequency", "getRadioStationName" -> ""
             else -> defaultValue(method.returnType)
@@ -1153,7 +1199,7 @@ object OfficialMediaBridge {
     }
 
     /**
-     * 原车方控 / 仪表动作 → cardesk（第八十七轮）。
+     * 原车方控 / 仪表动作 → cardesk。
      *
      * 回主线程再执行：`setPlaying` / `next` 会摸 `MediaController`、打日志、
      * 甚至重排 Handler —— 这些都在主线程的状态机上，原车 Binder 线程直接调会踩竞态。
@@ -1178,9 +1224,9 @@ object OfficialMediaBridge {
             }
             return false
         }
-        // 第128轮：目标不再要求「有样本」。
+        // 目标不再要求「有样本」。
         // 有歌名时用歌名的来源；没有歌名时用「用户选的媒体源」当兜底目标。
-        // 第203轮：两者都没有时，退回最后见过的可桥接来源 —— 屏幕熄灭后
+        // 两者都没有时，退回最后见过的可桥接来源 —— 屏幕熄灭后
         // 样本会被清空，但用户刚才在放的歌不该因此切不动。
         val source = MediaBridgePolicy.controlTargetFor(
             sample.source,
@@ -1235,6 +1281,232 @@ object OfficialMediaBridge {
             }
         }
         return true
+    }
+
+    /** 更新收藏 / 播放模式缓存，供小咔查询（主线程/任意线程均可调用）。 */
+    fun updateActionState(
+        supportCollect: Boolean,
+        collected: Boolean,
+        supportLoopMode: Boolean,
+        loopMode: Int,
+    ) {
+        val next = ActionState(
+            supportCollect = supportCollect,
+            collected = collected,
+            supportLoopMode = supportLoopMode,
+            loopMode = loopMode.coerceIn(0, 2),
+        )
+        if (next == actionState) return
+        actionState = next
+        if (!running || !registered || api == null || token == null || wirePlayback == null) return
+        val session = generation
+        worker.execute {
+            if (!running || session != generation || !registered || api == null || token == null) return@execute
+            runCatching {
+                playbackAccepted = (invoke("updateMusicPlaybackState", token, wirePlayback) as? Boolean) == true
+            }
+        }
+    }
+
+    private fun handleFocusChanged(owner: String?) {
+        val selfPkg = context?.packageName
+        if (!owner.isNullOrBlank() && owner != selfPkg) {
+            Logx.i(LogTags.MEDIA, "OEM 媒体桥：焦点被其他音源接管", "owner" to owner)
+            claimTarget = ""
+            playClaimed = false
+            if (MediaBridgePolicy.isForeignFocusOwner(owner)) {
+                worker.execute {
+                    if (running && registered) {
+                        Logx.i(LogTags.MEDIA, "OEM 媒体桥：原车自带音源接管焦点，主动注销让出方控", "owner" to owner)
+                        release()
+                        reason = "车机自带音源使用中，已让出方控"
+                        notifyChanged()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun dispatchLoopMode(loopMode: Int): Boolean {
+        if (!running || nativeSourcePlaying) return false
+        val source = MediaBridgePolicy.controlTargetFor(
+            sample.source,
+            controlTarget.ifEmpty { lastBridgeableSource },
+        )
+        if (!MediaBridgePolicy.acceptsControl(source)) return false
+        callbackCount++
+        lastCallback = "loopMode:$loopMode"
+        Logx.i(LogTags.MEDIA, "OEM 播放模式回调", "loopMode" to loopMode, "source" to source)
+        val session = generation
+        main.post {
+            if (running && session == generation) {
+                commands?.setLoopMode(loopMode, source)
+                changed?.invoke()
+            }
+        }
+        return true
+    }
+
+    private fun dispatchFavorite(favorited: Boolean): Boolean {
+        if (!running || nativeSourcePlaying) return false
+        val source = MediaBridgePolicy.controlTargetFor(
+            sample.source,
+            controlTarget.ifEmpty { lastBridgeableSource },
+        )
+        callbackCount++
+        lastCallback = "collect:$favorited"
+        Logx.i(LogTags.MEDIA, "OEM 收藏回调", "favorited" to favorited, "source" to source)
+        val session = generation
+        main.post {
+            if (running && session == generation) {
+                commands?.setFavorite(favorited, source)
+                changed?.invoke()
+            }
+        }
+        return true
+    }
+
+    /** 直通 AIDL `ecarx.xsf.mediacenter.IMusicPlaybackInfo` Binder（完整 29 项事务，绕开旧包装类）。 */
+    private fun createAidlPlaybackBinder(session: Int): Binder = object : Binder() {
+        override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+            if (code == INTERFACE_TRANSACTION) {
+                reply?.writeString(AIDL_PLAYBACK_INTERFACE)
+                return true
+            }
+            if (code !in 1..29) return super.onTransact(code, data, reply, flags)
+            data.enforceInterface(AIDL_PLAYBACK_INTERFACE)
+            val active = session == generation
+            val s = if (active) sample else Sample.EMPTY
+            val a = if (active) actionState else ActionState.EMPTY
+            reply?.writeNoException()
+            when (code) {
+                1 -> { // getLaunchIntent
+                    val pi = s.launch
+                    if (pi != null) {
+                        reply?.writeInt(1)
+                        pi.writeToParcel(reply, Parcelable.PARCELABLE_WRITE_RETURN_VALUE)
+                    } else {
+                        reply?.writeInt(0)
+                    }
+                }
+                2 -> reply?.writeString(s.title)
+                3 -> reply?.writeString(s.artist)
+                4 -> reply?.writeString(s.album)
+                5, 6, 12, 14, 24, 25, 26 -> reply?.writeString("")
+                7 -> reply?.writeLong(s.duration)
+                8 -> reply?.writeInt(0)
+                9 -> reply?.writeInt(ONLINE)
+                10, 13, 15, 17 -> reply?.writeInt(0) // Uri = null
+                11 -> reply?.writeInt(MediaBridgePolicy.wirePlayback(s.playing))
+                16 -> { // getArtwork
+                    val uri = artworkUri(s.artwork)
+                    reply?.writeInt(1)
+                    uri.writeToParcel(reply, Parcelable.PARCELABLE_WRITE_RETURN_VALUE)
+                }
+                18 -> reply?.writeInt(a.loopMode)
+                19 -> reply?.writeInt(0)
+                20 -> reply?.writeInt(if (a.supportCollect) 1 else 0)
+                21 -> reply?.writeInt(if (a.collected) 1 else 0)
+                22, 23 -> reply?.writeInt(0) // download not supported
+                27 -> reply?.writeString(s.source)
+                28 -> reply?.writeInt(if (a.supportLoopMode) 1 else 0)
+                29 -> reply?.writeInt(1) // isSupportVrCtrlPlayStatus
+            }
+            return true
+        }
+    }
+
+    /** 直通 AIDL `ecarx.xsf.mediacenter.IMusicClient` Binder（完整 26 项事务，含 onReplay/onExit/onCollect）。 */
+    private fun createAidlClientBinder(session: Int, playbackBinder: IBinder): Binder = object : Binder() {
+        override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+            if (code == INTERFACE_TRANSACTION) {
+                reply?.writeString(AIDL_CLIENT_INTERFACE)
+                return true
+            }
+            if (code !in 1..26) return super.onTransact(code, data, reply, flags)
+            data.enforceInterface(AIDL_CLIENT_INTERFACE)
+            val active = session == generation
+            when (code) {
+                1 -> {
+                    val ok = active && dispatch("play")
+                    reply?.writeNoException(); reply?.writeInt(if (ok) 1 else 0)
+                }
+                2 -> {
+                    val ok = active && dispatch("pause")
+                    reply?.writeNoException(); reply?.writeInt(if (ok) 1 else 0)
+                }
+                3 -> {
+                    val ok = active && dispatch("next")
+                    reply?.writeNoException(); reply?.writeInt(if (ok) 1 else 0)
+                }
+                4 -> {
+                    val ok = active && dispatch("previous")
+                    reply?.writeNoException(); reply?.writeInt(if (ok) 1 else 0)
+                }
+                5 -> {
+                    val ok = active && dispatch("forward")
+                    reply?.writeNoException(); reply?.writeInt(if (ok) 1 else 0)
+                }
+                6 -> {
+                    val ok = active && dispatch("rewind")
+                    reply?.writeNoException(); reply?.writeInt(if (ok) 1 else 0)
+                }
+                7 -> {
+                    val mode = data.readInt()
+                    val ok = active && dispatchLoopMode(mode)
+                    reply?.writeNoException(); reply?.writeInt(if (ok) 1 else 0)
+                }
+                8 -> {
+                    val src = data.readInt()
+                    val ok = active && src == ONLINE && dispatch("play", MediaKeyPolicy.Origin.SOURCE_SELECTED)
+                    reply?.writeNoException(); reply?.writeInt(if (ok) 1 else 0)
+                }
+                10 -> {
+                    reply?.writeNoException()
+                    reply?.writeStrongBinder(if (active) playbackBinder else null)
+                }
+                11 -> {
+                    reply?.writeNoException()
+                    reply?.writeIntArray(intArrayOf(ONLINE))
+                }
+                12 -> {
+                    val src = if (active && (sample.available || registered)) ONLINE else -1
+                    reply?.writeNoException(); reply?.writeInt(src)
+                }
+                13 -> {
+                    val pos = if (active) sample.position else 0L
+                    reply?.writeNoException(); reply?.writeLong(pos)
+                }
+                14 -> {
+                    reply?.writeNoException()
+                    reply?.writeTypedList(emptyList<Parcelable>())
+                }
+                15 -> {
+                    data.readInt() // type
+                    val fav = data.readInt() != 0
+                    val ok = active && dispatchFavorite(fav)
+                    reply?.writeNoException(); reply?.writeInt(if (ok) 1 else 0)
+                }
+                18 -> {
+                    val ok = active && dispatch("replay")
+                    reply?.writeNoException(); reply?.writeInt(if (ok) 1 else 0)
+                }
+                25 -> {
+                    val owner = data.readString()
+                    if (active) handleFocusChanged(owner)
+                    reply?.writeNoException()
+                }
+                26 -> {
+                    val ok = active && dispatch("stop")
+                    reply?.writeNoException(); reply?.writeInt(if (ok) 1 else 0)
+                }
+                else -> {
+                    reply?.writeNoException()
+                    reply?.writeInt(0)
+                }
+            }
+            return true
+        }
     }
 
     // ---------------------------------------------------------------- 收尾
@@ -1348,7 +1620,7 @@ object OfficialMediaBridge {
          *
          * 原车 SDK 里 `IMediaInfo#getArtwork()` 返回 `android.net.Uri`，
          * 以前我们没实现这个 getter → `defaultValue()` → **null** →
-         * 仪表上只有歌名和歌手、没有图片（第134轮）。
+         * 仪表上只有歌名和歌手、没有图片。
          */
         val artwork: String,
         /** 这首歌的 key（来源 + 歌名 + 歌手）：用来判断迟到的封面是不是这一首的。 */
@@ -1380,7 +1652,7 @@ object OfficialMediaBridge {
                         position = maxOf(0L, state?.position ?: 0L),
                         duration = maxOf(0L, meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L),
                         launch = launch,
-                        // 封面：**与原车同一套口径**从会话 metadata 取（第134轮）
+                        // 封面：**与原车同一套口径**从会话 metadata 取
                         artwork = artworkFromMeta(meta),
                         songKey = BridgeArtwork.songKey(pkg, title, artist),
                     )
@@ -1394,7 +1666,7 @@ object OfficialMediaBridge {
                 meta?.getString(key).orEmpty()
 
             /**
-             * 从会话 metadata 里取封面 Uri（第134轮）。
+             * 从会话 metadata 里取封面 Uri。
              *
              * **与原车 `MediaCenterHelper.D(MediaMetadataCompat, String)` 完全同一套口径**
              * （反编译自 `carmedia/MultiMedia.apk`）：
