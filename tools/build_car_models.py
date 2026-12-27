@@ -54,7 +54,7 @@ INDEX_VERSION = 1
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_ASSETS = os.path.join(REPO_ROOT, "assets-src", "car3d")
 DEFAULT_OUT = os.path.join(REPO_ROOT, "dist", "car-models")
-DEFAULT_ACCOUNT_ID = "889bd2a63b8928674c13e38148873176"
+DEFAULT_ACCOUNT_ID = os.environ.get("R2_ACCOUNT_ID", "")
 DEFAULT_BUCKET = "file"
 PREFIX = "cardesk/car-models"
 
