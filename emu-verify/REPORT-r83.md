@@ -27,7 +27,7 @@
 
 | 探查 | 结果 |
 |---|---|
-| `GET /client/v4/accounts` | ✅ 成功。account id = `889bd2a63b8928674c13e38148873176`（`328576666@qq.com's Account`） |
+| `GET /client/v4/accounts` | ✅ 成功。account id = `<redacted-account-id>`（`328576666@qq.com's Account`） |
 | `GET /client/v4/zones` | ✅ 能调通，但**列表为空** —— token 看不到 `chuxi.bid` 这个 zone |
 | `GET /accounts/<acc>/r2/buckets` | ❌ `success=false`，`code 10000 Authentication error` —— **token 没有 R2 权限** |
 | `GET /user/tokens/verify` | ❌ `1000 Invalid API Token`（cfat_ 类型不支持这个端点） |

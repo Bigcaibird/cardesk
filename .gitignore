@@ -64,3 +64,7 @@ R2.txt
 # ---------------------------------------------------------------- 用户上传的诊断日志
 # 排查问题用的日志压缩包（Diagnostics 导出的 zip）是用户数据，不入库。
 cardesk-logs-*.zip
+
+# Local R2 publish scripts
+tools/publish_r2.py
+tools/publish_apks.py
